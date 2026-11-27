@@ -218,6 +218,47 @@ test('a QA Engineer runs a load test and it appears in Test Reports; runs can be
   await expect(page.getByRole('region', { name: 'Comparison' })).toContainText('Peak requests / s')
 })
 
+test('a QA Engineer sets steady and peak users, watches Kubernetes pods and reaches them after the run', async ({ page }) => {
+  await signIn(page, 'ShikshaLokam · QA Engineer', true)
+  await go(page, '/qa/load')
+
+  // Only load-testing environments are offered.
+  const envSelect = page.getByRole('combobox', { name: 'Environment to test' })
+  await envSelect.click()
+  await expect(page.getByRole('option', { name: /Kannada reading tutor/ })).toHaveCount(0)
+  await page.getByRole('option', { name: /Project Mitra load test/ }).click()
+
+  await page.getByRole('button', { name: 'Configure and run test' }).click()
+  await dialog(page).getByRole('radio', { name: /Stress/ }).click()
+  await dialog(page).getByLabel('Steady users').fill('200')
+  await dialog(page).getByLabel('Peak users').fill('900')
+  await dialog(page).getByRole('button', { name: 'Start load test' }).click()
+
+  const live = page.getByRole('region', { name: 'Live Kubernetes logs and pods' })
+  await expect(live.getByRole('region', { name: 'Pods' })).toContainText('Running')
+  await expect(page.getByRole('region', { name: 'Infrastructure health assessment' })).toBeVisible({ timeout: 40_000 })
+  await expect(page.getByRole('region', { name: 'Run history' })).toContainText('900')
+
+  await page.getByRole('link', { name: 'View pods and logs' }).click()
+  await expect(page).toHaveURL(/\/qa\/environments\/env-sl-mitra-lt\?tab=logs/)
+  await expect(page.getByRole('region', { name: 'Pods' })).toBeVisible()
+})
+
+test('a saved QA load configuration carries its test type, steady and peak users into the run', async ({ page }) => {
+  await signIn(page, 'ShikshaLokam · QA Engineer', true)
+  await go(page, '/qa/configurations')
+  await page.getByRole('row', { name: /Education assistant – exam week load/ }).click()
+  await expect(page.getByText(/Spike · 250 steady → 600 peak users/).first()).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await go(page, '/qa/load?env=env-sl-loadtest')
+  await expect(page.getByText(/Spike · 250 steady → 600 peak users/)).toBeVisible()
+  await page.getByRole('button', { name: 'Configure and run test' }).click()
+  await expect(dialog(page).getByRole('radio', { name: /Spike/ })).toBeChecked()
+  await expect(dialog(page).getByLabel('Steady users')).toHaveValue('250')
+  await expect(dialog(page).getByLabel('Peak users')).toHaveValue('600')
+})
+
 test('Project Mitra runs as web, API, Celery workers and RDS on its own load-testing environment', async ({ page }) => {
   await signIn(page, 'ShikshaLokam · User', true)
   await go(page, '/app/environments/env-sl-mitra-lt?tab=projects')

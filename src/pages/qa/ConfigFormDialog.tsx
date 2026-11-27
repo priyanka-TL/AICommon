@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { FileUp } from 'lucide-react'
-import type { DatasetRow, Language, LoadProfile, QaMetric, TestConfig, TestConfigSpec, TestSchedule, TestType } from '@/data/types'
+import type { DatasetRow, Language, LoadProfile, LoadTestType, QaMetric, TestConfig, TestConfigSpec, TestSchedule, TestType } from '@/data/types'
 import { ALL_METRICS, DEFAULT_THRESHOLDS } from '@/data/seed'
 import { useAppStore } from '@/store/useAppStore'
 import { LANGUAGES } from '@/lib/labels'
-import { currentSpec, METRIC_INFO, parseDatasetCsv, SCHEDULE_LABELS, TEST_TYPE_LABELS } from '@/lib/qa'
+import { TEST_TYPE_ORDER, TEST_TYPES } from '@/lib/loadtest'
+import { currentSpec, loadProfileOf, METRIC_INFO, parseDatasetCsv, SCHEDULE_LABELS, TEST_TYPE_LABELS } from '@/lib/qa'
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -15,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useQaData } from './shared'
 
 const UPLOAD = '__upload__'
-const DEFAULT_LOAD: LoadProfile = { vus: 200, rampUpSec: 60, durationMin: 5, targetRps: 120 }
+const DEFAULT_LOAD: Required<LoadProfile> = { testType: 'stress', vus: 200, peakUsers: 400, rampUpSec: 60, durationMin: 5, targetRps: 120 }
 
 type Errors = Partial<Record<'name' | 'project' | 'dataset' | 'csv' | 'languages' | 'metrics' | 'load', string>>
 
@@ -124,7 +125,11 @@ export function ConfigFormDialog({ open, onOpenChange, editing, onSaved }: { ope
     } else if (!datasetChoice) e.dataset = 'Pick a dataset.'
     if (!spec.languages.length) e.languages = 'Pick at least one language.'
     if (!spec.metrics.length && spec.type !== 'load') e.metrics = 'Pick at least one metric to score.'
-    if (spec.type === 'load' && spec.load && (spec.load.vus < 1 || spec.load.targetRps < 1)) e.load = 'Virtual users and target RPS must be at least 1.'
+    if (spec.type === 'load' && spec.load) {
+      const l = loadProfileOf(spec.load)
+      if (l.vus < 1 || l.targetRps < 1) e.load = 'Steady users and target requests per second must be at least 1.'
+      else if ((spec.load.peakUsers ?? l.vus) < l.vus) e.load = 'Peak users can’t be fewer than steady users. Raise peak users or lower steady users.'
+    }
     setErrors(e)
     if (Object.values(e).some(Boolean)) return
 
@@ -161,7 +166,8 @@ export function ConfigFormDialog({ open, onOpenChange, editing, onSaved }: { ope
 
   const t = spec.thresholds
   const setThreshold = (m: QaMetric, v: string) => up({ thresholds: { ...t, [m]: Number(v) } })
-  const load = spec.load ?? DEFAULT_LOAD
+  // Peak is shown as typed, not clamped, so typing 600 over 250 doesn't snap back; save() checks it.
+  const load: Required<LoadProfile> = spec.load ? { ...loadProfileOf(spec.load), peakUsers: spec.load.peakUsers ?? spec.load.vus } : DEFAULT_LOAD
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -369,13 +375,43 @@ export function ConfigFormDialog({ open, onOpenChange, editing, onSaved }: { ope
             <Section title="Load profile">
               {errors.load && <p className="text-caption text-red-text">{errors.load}</p>}
               <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Test type" helper={TEST_TYPES[load.testType].description}>
+                  <Select
+                    value={load.testType}
+                    onValueChange={(v) => {
+                      const t = v as LoadTestType
+                      up({ load: { ...load, testType: t, peakUsers: t === 'soak' ? load.vus : Math.max(load.vus, TEST_TYPES[t].preset.peakUsers ?? load.vus) } })
+                    }}
+                  >
+                    <SelectTrigger aria-label="Load test type">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TEST_TYPE_ORDER.map((t) => (
+                        <SelectItem key={t} value={t}>
+                          {TEST_TYPES[t].label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <div className="grid grid-cols-2 gap-4">
+                  <Field label="Steady users" htmlFor="cf-vus" helper="Concurrent users held during the steady phase.">
+                    <Input id="cf-vus" type="number" min={1} max={5000} value={load.vus} onChange={(e) => {
+                      const vus = Math.min(5000, Math.max(1, Number(e.target.value) || 1))
+                      up({ load: { ...load, vus, peakUsers: load.testType === 'soak' ? vus : load.peakUsers } })
+                    }} />
+                  </Field>
+                  <Field label="Peak users" htmlFor="cf-peakUsers" helper={load.testType === 'soak' ? 'A soak test holds steady users throughout.' : 'Highest number of users the test reaches.'}>
+                    <Input id="cf-peakUsers" type="number" min={1} max={5000} value={load.peakUsers} disabled={load.testType === 'soak'} onChange={(e) => up({ load: { ...load, peakUsers: Math.min(5000, Math.max(1, Number(e.target.value) || 1)) } })} />
+                  </Field>
+                </div>
                 {(
                   [
-                    ['vus', 'Virtual users', 1, 2000],
                     ['rampUpSec', 'Ramp-up (seconds)', 0, 600],
                     ['durationMin', 'Duration (minutes)', 1, 60],
                     ['targetRps', 'Target requests per second', 1, 5000],
-                  ] as [keyof LoadProfile, string, number, number][]
+                  ] as ['rampUpSec' | 'durationMin' | 'targetRps', string, number, number][]
                 ).map(([k, label, min, max]) => (
                   <Field key={k} label={label} htmlFor={`cf-${k}`}>
                     <Input id={`cf-${k}`} type="number" min={min} max={max} value={load[k]} onChange={(e) => up({ load: { ...load, [k]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } })} />

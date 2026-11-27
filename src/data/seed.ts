@@ -1972,9 +1972,9 @@ export const seedTestConfigs: TestConfig[] = [
       summary: 'Created',
     },
   ]),
-  cfg('cfg-sl-faq-load', SL, 'u-sl-qa', [
+  cfg('cfg-sl-edu-load', SL, 'u-sl-qa', [
     {
-      spec: cfgSpec({ name: 'Teacher FAQ – exam week load', projectId: 'p-sl-teacher', type: 'load', datasetId: 'ds-sl-hindi', languages: ['Hindi'], load: { vus: 250, rampUpSec: 60, durationMin: 5, targetRps: 180 }, schedule: 'daily' }),
+      spec: cfgSpec({ name: 'Education assistant – exam week load', projectId: 'p-sl-edu', type: 'load', datasetId: 'ds-sl-hindi', languages: ['Hindi'], load: { testType: 'spike', vus: 250, peakUsers: 600, rampUpSec: 60, durationMin: 5, targetRps: 180 }, schedule: 'daily' }),
       days: 10,
       summary: 'Created',
     },
@@ -1989,7 +1989,7 @@ export const seedTestConfigs: TestConfig[] = [
   ]),
   cfg('cfg-m4c-docs-load', M4C, 'u-m4c-qa', [
     {
-      spec: cfgSpec({ name: 'Document parser – load test', projectId: 'p-m4c-docs', type: 'load', datasetId: 'ds-m4c-hindi', languages: ['Hindi'], load: { vus: 150, rampUpSec: 60, durationMin: 5, targetRps: 100 } }),
+      spec: cfgSpec({ name: 'Document parser – load test', projectId: 'p-m4c-docs', type: 'load', datasetId: 'ds-m4c-hindi', languages: ['Hindi'], load: { testType: 'stress', vus: 150, peakUsers: 300, rampUpSec: 60, durationMin: 5, targetRps: 100 } }),
       days: 9,
       summary: 'Created',
     },

@@ -6,7 +6,7 @@ import type { TestConfig } from '@/data/types'
 import { useAppStore } from '@/store/useAppStore'
 import { useSimulatedLoading } from '@/hooks/useSimulatedLoading'
 import { formatDateTime, relativeTime } from '@/lib/format'
-import { currentSpec, currentVersion, METRIC_INFO, SCHEDULE_LABELS, TEST_TYPE_LABELS } from '@/lib/qa'
+import { currentSpec, currentVersion, METRIC_INFO, SCHEDULE_LABELS, TEST_TYPE_LABELS, loadUsersLabel } from '@/lib/qa'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { DataTable, type Column } from '@/components/shared/DataTable'
 import { EmptyState } from '@/components/shared/EmptyState'
@@ -196,7 +196,7 @@ export default function TestConfigurations() {
                   <section>
                     <p className="eyebrow mb-2">Load profile</p>
                     <p className="text-sm text-text-primary">
-                      {spec.load.vus} virtual users · {spec.load.rampUpSec}s ramp-up · {spec.load.durationMin} min · target {spec.load.targetRps} requests/s
+                      {loadUsersLabel(spec.load)} · {spec.load.rampUpSec}s ramp-up · {spec.load.durationMin} min · target {spec.load.targetRps} requests/s
                     </p>
                   </section>
                 ) : (

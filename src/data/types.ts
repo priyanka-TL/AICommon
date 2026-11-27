@@ -441,7 +441,12 @@ export type QaMetric = 'accuracy' | 'faithfulness' | 'relevance' | 'toxicity' | 
 export type TestSchedule = 'manual' | 'daily' | 'on_new_environment'
 
 export interface LoadProfile {
+  /** Steady (concurrent) users. */
   vus: number
+  /** Which load test this configuration runs. Older configurations have none and run as Soak. */
+  testType?: LoadTestType
+  /** Highest number of users; older configurations have none and use `vus`. */
+  peakUsers?: number
   rampUpSec: number
   durationMin: number
   targetRps: number

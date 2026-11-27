@@ -5,6 +5,8 @@ import type {
   Deployment,
   Environment,
   Language,
+  LoadProfile,
+  LoadTestConfig,
   ModelSummary,
   Project,
   PromptResult,
@@ -18,6 +20,8 @@ import type {
   TestType,
 } from '@/data/types'
 import { isEnabledFor } from '@/lib/suggestions'
+import { TEST_TYPES } from '@/lib/loadtest'
+import { formatInt } from '@/lib/format'
 
 /* ---------- labels ---------- */
 
@@ -297,5 +301,36 @@ export function functionalSummary(model: CatalogItem, cases: { input: string; ex
     passRate,
     passed: passRate === 1,
     results,
+  }
+}
+
+/* ---------- load profiles ---------- */
+
+/** A saved load profile with the fields older configurations lack filled in. */
+export function loadProfileOf(p: LoadProfile): Required<LoadProfile> {
+  const testType = p.testType ?? 'soak'
+  return { ...p, testType, peakUsers: testType === 'soak' ? p.vus : Math.max(p.vus, p.peakUsers ?? p.vus) }
+}
+
+/** "Spike · 250 steady → 600 peak users", or "Soak · 250 users" when the two match. */
+export function loadUsersLabel(p: LoadProfile) {
+  const l = loadProfileOf(p)
+  const users = l.peakUsers > l.vus ? `${formatInt(l.vus)} steady → ${formatInt(l.peakUsers)} peak users` : `${formatInt(l.vus)} users`
+  return `${TEST_TYPES[l.testType].label} · ${users}`
+}
+
+/** The run settings a saved profile fills in; the rest come from the test type's preset. */
+export function loadRunConfigFrom(p: LoadProfile): Partial<LoadTestConfig> {
+  const l = loadProfileOf(p)
+  const preset = TEST_TYPES[l.testType].preset
+  return {
+    ...preset,
+    type: l.testType,
+    startUsers: Math.min(preset.startUsers ?? 1, l.vus),
+    concurrentUsers: l.vus,
+    peakUsers: l.peakUsers,
+    rampUpSec: l.rampUpSec,
+    steadySec: l.durationMin * 60,
+    targetRps: l.targetRps,
   }
 }

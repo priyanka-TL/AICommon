@@ -6,7 +6,8 @@ import type { TestCaseSeed } from '@/data/seed'
 import { useAppStore } from '@/store/useAppStore'
 import { useHostedProjectIds, useScopedEnvironments } from '@/store/selectors'
 import { computeLabel } from '@/lib/labels'
-import { currentSpec, currentVersion, functionalSummary } from '@/lib/qa'
+import { currentSpec, currentVersion, functionalSummary, loadRunConfigFrom, loadUsersLabel } from '@/lib/qa'
+import { isLoadTestEnv } from '@/lib/loadtest'
 import { reportPath } from '@/lib/paths'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { EmptyState } from '@/components/shared/EmptyState'
@@ -25,7 +26,8 @@ export default function EnvironmentTesting({ mode }: { mode: 'functional' | 'loa
   const recordQaRun = useAppStore((s) => s.recordQaRun)
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
-  const running = useMemo(() => environments.filter((e) => e.status === 'active'), [environments])
+  // Load tests only run on load-testing environments, as on the environment page.
+  const running = useMemo(() => environments.filter((e) => e.status === 'active' && (mode !== 'load' || isLoadTestEnv(e))), [environments, mode])
   const env = running.find((e) => e.id === params.get('env')) ?? running[0]
   const hosted = useHostedProjectIds()
   const envProjectIds = env ? (hosted.get(env.id) ?? []).filter((pid) => projects.some((p) => p.id === pid)) : []
@@ -66,7 +68,11 @@ export default function EnvironmentTesting({ mode }: { mode: 'functional' | 'loa
 
       {!env ? (
         <div className="card">
-          <EmptyState icon={FlaskConical} title="No Active environments in your projects" description="Tests run against an Active environment. Ask the project team to start one." />
+          <EmptyState
+            icon={FlaskConical}
+            title={mode === 'load' ? 'No Active load-testing environments in your projects' : 'No Active environments in your projects'}
+            description={mode === 'load' ? 'Load tests run on a load-testing environment. Ask the project team to request one.' : 'Tests run against an Active environment. Ask the project team to start one.'}
+          />
         </div>
       ) : (
         <>
@@ -85,7 +91,7 @@ export default function EnvironmentTesting({ mode }: { mode: 'functional' | 'loa
                 </SelectContent>
               </Select>
             </Field>
-            <Field label="Test configuration" helper={envConfigs.length ? (spec?.load ? `${spec.load.vus} virtual users · ${spec.load.durationMin} min` : dataset ? `${dataset.name} · ${dataset.rows.length} prompts` : 'Using the built-in examples') : 'No matching configuration for this project. Using the built-in examples.'}>
+            <Field label="Test configuration" helper={envConfigs.length ? (spec?.load ? `${loadUsersLabel(spec.load)} · ${spec.load.durationMin} min` : dataset ? `${dataset.name} · ${dataset.rows.length} prompts` : 'Using the built-in examples') : 'No matching configuration for this project. Using the built-in examples.'}>
               {envConfigs.length ? (
                 <ConfigSelect configs={envConfigs} value={config?.id ?? ''} onChange={(v) => set({ config: v })} types={[...types]} />
               ) : (
@@ -123,11 +129,7 @@ export default function EnvironmentTesting({ mode }: { mode: 'functional' | 'loa
             <LoadTestWorkspace
               key={`${env.id}-${config?.id ?? 'none'}`}
               env={env}
-              initialConfig={
-                spec?.load
-                  ? { type: 'soak', startUsers: 1, concurrentUsers: spec.load.vus, peakUsers: spec.load.vus, rampUpSec: spec.load.rampUpSec, steadySec: spec.load.durationMin * 60, peakSec: 0, rampDownSec: 60, targetRps: spec.load.targetRps }
-                  : undefined
-              }
+              initialConfig={spec?.load ? loadRunConfigFrom(spec.load) : undefined}
             />
           )}
         </>

@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { ChevronDown, ChevronRight, Clock, Gauge, Play, Rocket, Square } from 'lucide-react'
+import { Boxes, ChevronDown, ChevronRight, Clock, Gauge, Play, Rocket, Square } from 'lucide-react'
 import type { Environment, LoadTestConfig, LoadTestRun } from '@/data/types'
 import { useAppStore, useCurrentUser } from '@/store/useAppStore'
 import { formatDateTime, relativeTime } from '@/lib/format'
 import { deploymentUrl } from '@/lib/deploy'
 import { defaultRunConfig, loadTestAccess, LOAD_TICK_MS, LOAD_TICKS, runTitle, simulatedLength, totalSec } from '@/lib/loadtest'
 import { envPath } from '@/lib/paths'
+import { isK8sEnv } from '@/lib/k8s'
 import { slugify } from '@/lib/utils'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -202,13 +203,22 @@ export function LoadTestWorkspace({ env, initialConfig }: { env: Environment; in
             </div>
           )}
           <div className="mt-auto flex flex-col gap-2 border-t border-border pt-4">
-            {blocked ? (
-              <Tooltip content={blocked}>
-                <span className="self-start">{runButton}</span>
-              </Tooltip>
-            ) : (
-              <span className="self-start">{runButton}</span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {blocked ? (
+                <Tooltip content={blocked}>
+                  <span>{runButton}</span>
+                </Tooltip>
+              ) : (
+                runButton
+              )}
+              {isK8sEnv(env, deployments) && !running && (
+                <Button asChild variant="ghost">
+                  <Link to={`${envPath(user.role, env.id)}?tab=logs`}>
+                    <Boxes /> View pods and logs
+                  </Link>
+                </Button>
+              )}
+            </div>
             {blocked && <p className="text-caption text-text-muted">{blocked}</p>}
           </div>
         </section>
