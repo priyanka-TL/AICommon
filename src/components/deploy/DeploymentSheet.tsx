@@ -35,6 +35,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ServiceComponents } from './ServiceComponents'
 import { Tooltip } from '@/components/ui/tooltip'
 import { StatusBadge, Tag } from '@/components/shared/StatusBadge'
 import { CodeBlock } from '@/components/shared/CodeBlock'
@@ -234,6 +235,16 @@ function SheetBody({ dep, env, initialTab }: { dep: Deployment; env: Environment
           </TabsList>
 
           <TabsContent value="config" className="pt-5">
+            {!!dep.config.components?.length && (
+              <div className="mb-8">
+                <Section title="Components">
+                  <p className="-mt-1 text-caption text-text-secondary">
+                    This project runs as several parts. The commands below are set in its Kubernetes manifests; the settings on this tab apply to the backend API.
+                  </p>
+                  <ServiceComponents dep={dep} env={env} />
+                </Section>
+              </div>
+            )}
             <ConfigForm
               draft={draft}
               set={set}
@@ -460,7 +471,7 @@ function ConfigForm({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {PROCESS_MANAGERS.filter((p) => draft.runtime !== 'docker' || p.value !== 'pm2').map((p) => (
+                  {PROCESS_MANAGERS.filter((p) => (draft.runtime !== 'docker' || p.value !== 'pm2') && (p.value !== 'kubernetes' || env.spec.loadTest?.platform === 'kubernetes' || draft.processManager === 'kubernetes')).map((p) => (
                     <SelectItem key={p.value} value={p.value}>
                       {p.label}
                     </SelectItem>

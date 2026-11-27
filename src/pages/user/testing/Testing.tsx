@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Playground } from './Playground'
 import { FunctionalTests } from './FunctionalTests'
-import { LoadTests } from './LoadTests'
+import { LoadTestWorkspace } from '@/components/loadtest/LoadTestWorkspace'
 
 const TABS = ['playground', 'functional', 'load'] as const
 type Tab = (typeof TABS)[number]
@@ -84,7 +84,7 @@ export default function Testing() {
             <FunctionalTests key={env.id} env={env} />
           </TabsContent>
           <TabsContent value="load" forceMount className="data-[state=inactive]:hidden">
-            <LoadTests key={env.id} env={env} />
+            <LoadTestWorkspace key={env.id} env={env} />
           </TabsContent>
         </Tabs>
       )}

@@ -24,6 +24,8 @@ import Settings from '@/pages/tenant-admin/Settings'
 import UsersPage from '@/pages/shared/UsersPage'
 import RequestsQueue from '@/pages/shared/RequestsQueue'
 import RequestDetail from '@/pages/shared/RequestDetail'
+import LoadTestReport from '@/pages/shared/LoadTestReport'
+import LoadTestCompare from '@/pages/shared/LoadTestCompare'
 import Infrastructure from '@/pages/shared/Infrastructure'
 import EnvironmentDetail from '@/pages/shared/EnvironmentDetail'
 import Monitoring from '@/pages/shared/Monitoring'
@@ -90,6 +92,9 @@ export default function App() {
             <Route path="/super-admin/infra-providers/:id" element={<InfraProviderDetail />} />
             <Route path="/super-admin/capacity" element={<Capacity />} />
             <Route path="/super-admin/monitoring" element={<Monitoring />} />
+            <Route path="/super-admin/load-tests" element={<Navigate to="/super-admin/infrastructure" replace />} />
+            <Route path="/super-admin/load-tests/compare" element={<LoadTestCompare />} />
+            <Route path="/super-admin/load-tests/:id" element={<LoadTestReport />} />
             <Route path="/super-admin/audit" element={<AuditLog />} />
             <Route path="/super-admin/reports/:id" element={<ReportDetail />} />
             <Route path="/super-admin/provider-requests/:id" element={<ProviderRequestDetail />} />
@@ -117,6 +122,9 @@ export default function App() {
             <Route path="/tenant-admin/suggestions" element={<SuggestionsRedirect base="/tenant-admin" />} />
             <Route path="/tenant-admin/monitoring" element={<Monitoring />} />
             <Route path="/tenant-admin/quotas" element={<Quotas />} />
+            <Route path="/tenant-admin/load-tests" element={<Navigate to="/tenant-admin/infrastructure" replace />} />
+            <Route path="/tenant-admin/load-tests/compare" element={<LoadTestCompare />} />
+            <Route path="/tenant-admin/load-tests/:id" element={<LoadTestReport />} />
             <Route path="/tenant-admin/audit" element={<AuditLog />} />
             <Route path="/tenant-admin/settings" element={<Settings />} />
             <Route path="/tenant-admin/reports/:id" element={<ReportDetail />} />
@@ -140,6 +148,9 @@ export default function App() {
             <Route path="/app/catalog/:id" element={<CatalogDetail />} />
             <Route path="/app/testing" element={<Testing />} />
             <Route path="/app/monitoring" element={<Monitoring />} />
+            <Route path="/app/load-tests" element={<Navigate to="/app/testing?tab=load" replace />} />
+            <Route path="/app/load-tests/compare" element={<LoadTestCompare />} />
+            <Route path="/app/load-tests/:id" element={<LoadTestReport />} />
             <Route path="/app/requests" element={<MyRequests />} />
             <Route path="/app/requests/:id" element={<RequestDetail />} />
             <Route path="/app/suggestions/:id" element={<SuggestionDetail />} />
@@ -158,6 +169,9 @@ export default function App() {
             <Route path="/qa/configurations" element={<TestConfigurations />} />
             <Route path="/qa/functional" element={<EnvironmentTesting mode="functional" />} />
             <Route path="/qa/load" element={<EnvironmentTesting mode="load" />} />
+            <Route path="/qa/load-tests" element={<Navigate to="/qa/load" replace />} />
+            <Route path="/qa/load-tests/compare" element={<LoadTestCompare />} />
+            <Route path="/qa/load-tests/:id" element={<LoadTestReport />} />
             <Route path="/qa/reports" element={<TestReports />} />
             <Route path="/qa/reports/:id" element={<ReportDetail />} />
             <Route path="/qa/monitoring" element={<Monitoring />} />

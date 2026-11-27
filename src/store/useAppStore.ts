@@ -20,6 +20,8 @@ import type {
   Environment,
   InfraProvider,
   LifecycleEvent,
+  LoadTestConfig,
+  LoadTestRun,
   Project,
   ProjectAccess,
   ProjectType,
@@ -45,10 +47,13 @@ import type {
 import { canTransition, partiesFor, findTransition } from '@/lib/lifecycle'
 import { addsInfrastructure, diffSpecs } from '@/lib/spec'
 import { alertLevel, currentPoint, utilisation } from '@/lib/metrics'
-import { envPath, itemPath, projectPath, providerRequestPath, reportPath, requestPath, suggestionPath } from '@/lib/paths'
+import { envPath, itemPath, loadTestPath, projectPath, providerRequestPath, reportPath, requestPath, suggestionPath } from '@/lib/paths'
 import { seedQaRuns } from '@/lib/qa'
+import { seedLoadTesting } from '@/lib/loadtestSeed'
+import { finishRun, HEALTH_LABELS, improvementText, infraFromSpec, LOAD_TICK_MS, LOAD_TICKS, loadTestAccess, runConfigProblem, runTitle, simulate } from '@/lib/loadtest'
+import { isLoadTestProvider } from '@/lib/cloud'
 import { ACCESS_MODE_LABELS, residencyProblem } from '@/lib/providers'
-import { environmentsInUse } from '@/lib/cost'
+import { costBreakdown, environmentsInUse } from '@/lib/cost'
 import { parseGithubUrl } from '@/lib/suggestions'
 import { formatDate, formatDuration, formatInt } from '@/lib/format'
 import { roleLabel } from '@/lib/labels'
@@ -293,6 +298,17 @@ interface AppState extends SeedState {
   recordQaRun: (run: Omit<QaRun, 'id' | 'at' | 'actorId' | 'tenantId'>) => Result
   setRecommendation: (projectId: string, modelId: string, runId: string, note: string) => Result
   checkAlerts: () => void
+
+  // load testing
+  /** Starts a run on an active environment; it plays out in about 20 seconds and survives page changes and reloads. */
+  startLoadTest: (envId: string, config: LoadTestConfig) => Result
+  stopLoadTest: (runId: string) => Result
+  /** Picks up runs left running by a reload. */
+  resumeLoadTests: () => void
+  /** Raises a change request from a run's recommendation, with the run as evidence. Changes that add no infrastructure apply at once. */
+  requestLoadTestUpgrade: (runId: string, index: number, justification: string) => { mode: 'applied' | 'requested'; id: string } | { mode: 'error'; error: string }
+  /** Cancels automatic deprovisioning after load tests. */
+  keepEnvironment: (envId: string) => Result
   markNotificationsRead: () => void
   markNotificationRead: (id: string) => void
 
@@ -302,11 +318,14 @@ interface AppState extends SeedState {
 /** Seed data plus QA history computed from it. */
 const fullSeed = () => {
   const seed = createSeed()
-  return { ...seed, qaRuns: seedQaRuns(seed) }
+  const lt = seedLoadTesting(seed)
+  return { ...seed, qaRuns: [...seedQaRuns(seed), ...lt.qaRuns], loadTestRuns: lt.runs, testRuns: [...lt.testRuns, ...seed.testRuns] }
 }
 
 const now = () => new Date().toISOString()
 const timers = new Map<string, number>()
+/** Simulated runs, so each tick doesn't simulate the whole test again. */
+const simCache = new Map<string, ReturnType<typeof simulate>>()
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -368,6 +387,8 @@ export const useAppStore = create<AppState>()(
         const tenant = get().tenants.find((t) => t.id === tenantId)
         const approval = tenant?.approvedProviders.find((a) => a.providerId === p.id && a.status === 'approved')
         if (tenant && !approval) return `${p.name} isn’t approved for ${tenant.name}. Choose another provider, or ask your Tenant Admin to request access.`
+        if (spec.purpose === 'load-testing' && !isLoadTestProvider(p.id)) return `Load-testing environments run on Amazon Web Services, Microsoft Azure or Google Cloud. Choose one of those on the Provider step.`
+        if (spec.purpose === 'load-testing' && !spec.loadTest) return 'Fill in the Load test setup step: what to test and on which platform.'
         if (tenant && approval && !approval.regionIds.includes(spec.regionId)) return `${p.regions.find((r) => r.id === spec.regionId)?.name ?? 'This region'} isn’t one of ${tenant.name}’s approved ${p.name} regions. Choose another region.`
         return residencyProblem(spec, get().infraProviders)
       }
@@ -613,7 +634,9 @@ export const useAppStore = create<AppState>()(
       }
       const newDeployment = (env: Environment, projectId: string, siblings: Deployment[], limits?: { vcpu: number; ramGb: number }): Deployment => {
         const project = get().projects.find((p) => p.id === projectId)!
-        const config = defaultConfig(project, siblings, get().catalog)
+        const fresh = defaultConfig(project, siblings, get().catalog)
+        const lt = env.spec.loadTest
+        const config = lt && fresh.runtime !== 'static' ? { ...fresh, processManager: lt.platform === 'kubernetes' ? ('kubernetes' as const) : ('compose' as const) } : fresh
         const base = serviceNameFor(project)
         const taken = new Set(siblings.map((d) => d.serviceName))
         let serviceName = base
@@ -699,6 +722,8 @@ export const useAppStore = create<AppState>()(
 
       /** Running services follow their environment: stop with it, start again with it. */
       const followEnv = (envId: string, to: EnvStatus) => {
+        if (['stopped', 'suspended', 'terminated'].includes(to))
+          for (const r of get().loadTestRuns.filter((x) => x.envId === envId && x.status === 'running')) endLoadTest(r.id, `The environment was ${to === 'terminated' ? 'terminated' : to}.`)
         const deps = get().deployments.filter((d) => d.envId === envId)
         if (['stopped', 'suspended', 'terminated'].includes(to)) {
           for (const d of deps) {
@@ -709,6 +734,101 @@ export const useAppStore = create<AppState>()(
         } else if (to === 'active') {
           for (const d of deps) if (d.status === 'stopped' && d.stoppedWithEnv) patchDep(d.id, { status: 'running', stoppedWithEnv: false, usage: { cpuPct: 15, ramGb: Math.round(d.config.limits.ramGb * 0.4 * 10) / 10 } })
         }
+      }
+
+      /* ---------- load test helpers ---------- */
+
+      const patchRun = (id: string, patch: Partial<LoadTestRun>) => set((s) => ({ loadTestRuns: s.loadTestRuns.map((r) => (r.id === id ? { ...r, ...patch } : r)) }))
+      const costCtxFor = (tenantId: string) => ({ providers: get().infraProviders, tenant: get().tenants.find((t) => t.id === tenantId), catalog: get().catalog })
+      const hostedIds = (envId: string) => get().deployments.filter((d) => d.envId === envId).map((d) => d.projectId)
+      const simFor = (run: LoadTestRun) => {
+        let sim = simCache.get(run.id)
+        if (!sim) {
+          sim = simulate(run.config, run.infra, run.id)
+          simCache.set(run.id, sim)
+        }
+        return sim
+      }
+
+      /** Completes a run (all ticks done) or stops it early with a reason. */
+      const endLoadTest = (id: string, stopReason?: string) => {
+        const key = `lt:${id}`
+        if (timers.has(key)) clearInterval(timers.get(key))
+        timers.delete(key)
+        const run = get().loadTestRuns.find((r) => r.id === id)
+        simCache.delete(id)
+        if (!run || run.status !== 'running') return
+        const env = get().environments.find((e) => e.id === run.envId)
+        if (!env) return patchRun(id, { status: 'stopped', finishedAt: now(), stopReason: 'The environment no longer exists.' })
+        const ctx = costCtxFor(run.tenantId)
+        const result = finishRun(run, env.spec, { providers: ctx.providers, cost: (spec) => costBreakdown(spec, ctx).total, seedKey: run.id })
+        const enough = run.ticksDone >= LOAD_TICKS / 4
+        const finishedAt = now()
+        if (stopReason) {
+          patchRun(id, { status: 'stopped', finishedAt, stopReason, points: result.points, events: result.events, summary: run.ticksDone ? result.summary : null, assessment: enough ? result.assessment : null })
+          audit('loadtest.stopped', 'test', id, `${runTitle(run)} on “${env?.spec.name ?? run.envId}” stopped early: ${stopReason}`, run.tenantId)
+          return
+        }
+        patchRun(id, { status: 'completed', finishedAt, ...result })
+        const s = result.summary!
+        const health = result.assessment!.health
+        const title = runTitle(run)
+        set((st) => ({
+          testRuns: [{ id: uid('tr'), envId: run.envId, tenantId: run.tenantId, actorId: run.actorId, kind: 'load', at: finishedAt, summary: `${title}: ${HEALTH_LABELS[health]} (p95 ${formatInt(s.peakP95)} ms)`, passed: health === 'healthy', loadTestRunId: id }, ...st.testRuns],
+          qaRuns:
+            run.actorRole === 'qa'
+              ? [
+                  {
+                    id: uid('qrun'),
+                    tenantId: run.tenantId,
+                    projectId: run.projectId || hostedIds(run.envId)[0] || '',
+                    configId: null,
+                    configVersion: null,
+                    kind: 'load',
+                    envId: run.envId,
+                    actorId: run.actorId,
+                    at: finishedAt,
+                    title: `${title} on ${env?.spec.name ?? ''}`,
+                    passed: health === 'healthy',
+                    models: [],
+                    load: { vus: s.peakUsers, rps: s.peakRps, p95: s.peakP95, errorPct: s.errorPct },
+                    loadRunId: id,
+                  },
+                  ...st.qaRuns,
+                ]
+              : st.qaRuns,
+        }))
+        audit('loadtest.completed', 'test', id, `${title} on “${env?.spec.name ?? run.envId}”: ${HEALTH_LABELS[health]}, p95 ${formatInt(s.peakP95)} ms, ${s.errorPct}% errors`, run.tenantId, undefined, true)
+        const people = health === 'healthy' ? [run.actorId] : [run.actorId, ...(env ? [env.ownerId] : []), ...tenantAdmins(run.tenantId)]
+        notify(people, `${title} on “${env?.spec.name ?? ''}” finished: ${HEALTH_LABELS[health]}.`, (role) => loadTestPath(role, id))
+        if (env && env.spec.loadTest?.afterTesting === 'deprovision' && env.status === 'active') {
+          const at = new Date(Date.now() + env.spec.loadTest.deprovisionAfterHours * 3_600_000).toISOString()
+          patchEnv(env.id, { deprovisionAt: at })
+        }
+      }
+
+      const stepLoadTest = (id: string) => {
+        const run = get().loadTestRuns.find((r) => r.id === id)
+        if (!run || run.status !== 'running') {
+          const key = `lt:${id}`
+          if (timers.has(key)) clearInterval(timers.get(key))
+          timers.delete(key)
+          return
+        }
+        // Progress comes from the clock, so a reload or a second tab can't double-count.
+        const done = Math.min(LOAD_TICKS, Math.floor((Date.now() - new Date(run.startedAt).getTime()) / LOAD_TICK_MS) + 1)
+        if (done > run.ticksDone) {
+          const sim = simFor(run)
+          const last = sim.points[done - 1]!
+          patchRun(id, { ticksDone: done, points: sim.points.slice(0, done), events: sim.events.filter((e) => e.t <= last.t) })
+        }
+        if (done >= LOAD_TICKS) endLoadTest(id)
+      }
+
+      const scheduleLoadTest = (id: string) => {
+        const key = `lt:${id}`
+        if (timers.has(key)) return
+        timers.set(key, setInterval(() => stepLoadTest(id), LOAD_TICK_MS / 2) as unknown as number)
       }
 
       return {
@@ -2256,7 +2376,155 @@ export const useAppStore = create<AppState>()(
               notify(env.ownerId === TENANT_OWNER ? tenantAdmins(env.tenantId) : [env.ownerId], `“${env.spec.name}” terminates automatically on ${formatDate(env.expiresAt)}.`, envLink(env.id))
             }
           }
+          // Load-testing environments set to deprovision after their last test.
+          for (const env of get().environments) {
+            if (!env.deprovisionAt || !['active', 'stopped'].includes(env.status)) continue
+            if (get().loadTestRuns.some((r) => r.envId === env.id && r.status === 'running')) continue
+            const left = new Date(env.deprovisionAt).getTime() - nowMs
+            if (left <= 0) {
+              pushEnvEvent(env.id, event('terminated', 'Deprovisioned automatically after load testing, as set up.', true), { provisionDueAt: null, deprovisionAt: null, expiresAt: null })
+              followEnv(env.id, 'terminated')
+              audit('environment.terminated', 'environment', env.id, `“${env.spec.name}” was deprovisioned after load testing`, env.tenantId, undefined, true)
+              notify([env.ownerId, ...(env.accessUserIds ?? []), ...tenantAdmins(env.tenantId)], `“${env.spec.name}” was deprovisioned after load testing, so it no longer costs anything.`, envLink(env.id))
+            } else if (left <= 3_600_000) {
+              const key = `${env.id}:deprovision:${env.deprovisionAt}`
+              if (get().alertKeys.includes(key) || fresh.includes(key)) continue
+              fresh.push(key)
+              notify([env.ownerId], `“${env.spec.name}” will be deprovisioned within the hour. Keep it from its Load testing tab if you still need it.`, (role) => `${envPath(role, env.id)}?tab=load`)
+            }
+          }
           if (fresh.length) set((s) => ({ alertKeys: [...new Set([...s.alertKeys, ...fresh])] }))
+        },
+
+        startLoadTest: (envId, config) => {
+          const user = me()
+          const env = get().environments.find((e) => e.id === envId)
+          if (!user || !env) return fail('Environment not found.')
+          const access = loadTestAccess(user, env, get().projects, hostedIds(envId))
+          if (!access.run) return fail(access.reason ?? 'You can’t run load tests on this environment.')
+          if (get().loadTestRuns.some((r) => r.envId === envId && r.status === 'running')) return fail('A load test is already running on this environment. Wait for it to finish, or stop it first.')
+          const targetDep = config.targetProjectId ? get().deployments.find((d) => d.envId === envId && d.projectId === config.targetProjectId) : undefined
+          if (config.targetProjectId) {
+            const dep = targetDep
+            if (!dep) return fail(`${projectName(config.targetProjectId)} isn’t on this environment. Add it on the Projects tab first.`)
+            if (dep.status !== 'running') return fail(`Deploy ${projectName(config.targetProjectId)} before testing it. It is ${dep.status === 'not_deployed' ? 'not deployed yet' : dep.status}.`)
+          } else if (!env.spec.llms.length) return fail('Choose a deployed project to test. This environment has no model API of its own.')
+          const problem = runConfigProblem(config, env)
+          if (problem) return fail(problem)
+          const ctx = costCtxFor(env.tenantId)
+          const id = uid('lt')
+          const run: LoadTestRun = {
+            id,
+            tenantId: env.tenantId,
+            envId,
+            projectId: config.targetProjectId,
+            actorId: user.id,
+            actorRole: user.role,
+            startedAt: now(),
+            finishedAt: null,
+            status: 'running',
+            ticksDone: 0,
+            config,
+            infra: infraFromSpec(env.spec, ctx.providers, costBreakdown(env.spec, ctx).total, targetDep?.config.components),
+            points: [],
+            events: [],
+            summary: null,
+            assessment: null,
+          }
+          set((s) => ({ loadTestRuns: [run, ...s.loadTestRuns] }))
+          if (env.deprovisionAt) patchEnv(envId, { deprovisionAt: null })
+          audit('loadtest.started', 'test', id, `${user.name} started a ${runTitle(run).toLowerCase()} on “${env.spec.name}”`, env.tenantId)
+          stepLoadTest(id)
+          scheduleLoadTest(id)
+          return ok(id)
+        },
+
+        stopLoadTest: (runId) => {
+          const user = me()
+          const run = get().loadTestRuns.find((r) => r.id === runId)
+          const env = run && get().environments.find((e) => e.id === run.envId)
+          if (!user || !run || !env) return fail('Load test not found.')
+          if (run.status !== 'running') return fail('This test has already finished.')
+          if (!loadTestAccess(user, env, get().projects, hostedIds(env.id)).run && user.role !== 'super_admin') return fail('You can’t stop this test.')
+          endLoadTest(runId, `Stopped by ${user.name}.`)
+          return ok(runId)
+        },
+
+        resumeLoadTests: () => {
+          for (const r of get().loadTestRuns) {
+            if (r.status !== 'running') continue
+            stepLoadTest(r.id)
+            if (get().loadTestRuns.find((x) => x.id === r.id)?.status === 'running') scheduleLoadTest(r.id)
+          }
+        },
+
+        requestLoadTestUpgrade: (runId, index, justification) => {
+          const user = me()
+          const run = get().loadTestRuns.find((r) => r.id === runId)
+          const env = run && get().environments.find((e) => e.id === run.envId)
+          if (!user || !run || !env) return { mode: 'error', error: 'Load test not found.' }
+          if (user.role === 'super_admin') return { mode: 'error', error: 'The Super Admin approves upgrades; the environment’s team raises them.' }
+          const access = loadTestAccess(user, env, get().projects, hostedIds(env.id))
+          if (!access.view) return { mode: 'error', error: 'You can’t change this environment.' }
+          const rec = run.assessment?.recommendations[index]
+          if (!rec || !run.summary) return { mode: 'error', error: 'That recommendation isn’t available.' }
+          if (justification.trim().length < 10) return { mode: 'error', error: 'Tell your reviewers in a sentence or two why you need this.' }
+          if (!['active', 'stopped'].includes(env.status)) return { mode: 'error', error: 'Only active or stopped environments can be changed.' }
+          if (get().requests.some((r) => r.envId === env.id && r.kind === 'change' && !['approved', 'rejected', 'cancelled', 'draft'].includes(r.status)))
+            return { mode: 'error', error: 'A change to this environment is already waiting for review.' }
+          const spec = { ...rec.spec, name: env.spec.name, justification: justification.trim() }
+          const placement = placementProblem(spec, env.tenantId)
+          if (placement) return { mode: 'error', error: placement }
+          const runsOwnEnv = user.role === 'tenant_admin' || env.ownerId === user.id || !!env.accessUserIds?.includes(user.id)
+          if (!addsInfrastructure(env.spec, spec) && runsOwnEnv) {
+            patchEnv(env.id, { spec })
+            patchRun(runId, { appliedChange: rec.title })
+            audit('environment.config_updated', 'environment', env.id, `${user.name} applied “${rec.title}” to “${env.spec.name}” after a load test`, env.tenantId)
+            if (user.role !== 'tenant_admin') notify(tenantAdmins(env.tenantId), `${user.name} applied “${rec.title}” to “${env.spec.name}”. No new infrastructure was needed.`, envLink(env.id))
+            return { mode: 'applied', id: env.id }
+          }
+          const id = uid('req')
+          const req: EnvRequest = {
+            id,
+            kind: 'change',
+            tenantId: env.tenantId,
+            requesterId: user.id,
+            raisedByRole: user.role,
+            envId: env.id,
+            spec,
+            previousSpec: env.spec,
+            status: 'submitted',
+            createdAt: now(),
+            updatedAt: now(),
+            history: [event('submitted', `Raised from a load test: ${rec.title}.`)],
+            comments: [],
+            adminChanges: [],
+            simulateFailure: false,
+            evidence: {
+              loadTestRunId: run.id,
+              health: run.assessment!.health,
+              testLabel: runTitle(run),
+              bottlenecks: run.assessment!.bottlenecks.map((b) => b.text),
+              recommendation: rec.title,
+              expectedImprovement: improvementText(rec, run.summary),
+              extraMonthlyCost: rec.extraMonthlyCost,
+            },
+          }
+          set((s) => ({ requests: [req, ...s.requests] }))
+          patchRun(runId, { upgradeRequestId: id })
+          audit('request.submitted', 'request', id, `${user.name} asked to upgrade “${env.spec.name}” after a load test: ${rec.title}`, env.tenantId)
+          routeAfterSubmit(id)
+          return { mode: 'requested', id }
+        },
+
+        keepEnvironment: (envId) => {
+          const user = me()
+          const env = get().environments.find((e) => e.id === envId)
+          if (!user || !env) return fail('Environment not found.')
+          if (!loadTestAccess(user, env, get().projects, hostedIds(envId)).manageRetention) return fail('Only the owner or an admin can change what happens after testing.')
+          patchEnv(envId, { deprovisionAt: null, ...(env.spec.loadTest ? { spec: { ...env.spec, loadTest: { ...env.spec.loadTest, afterTesting: 'retain' as const } } } : {}) })
+          audit('environment.retained', 'environment', envId, `${user.name} kept “${env.spec.name}” after load testing`, env.tenantId)
+          return ok(envId)
         },
 
         markNotificationsRead: () => {
@@ -2267,8 +2535,12 @@ export const useAppStore = create<AppState>()(
         markNotificationRead: (id) => set((s) => ({ notifications: s.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) })),
 
         resetSampleData: () => {
-          timers.forEach((t) => clearTimeout(t))
+          timers.forEach((t) => {
+            clearTimeout(t)
+            clearInterval(t)
+          })
           timers.clear()
+          simCache.clear()
           set({ ...fullSeed() })
         },
       }
@@ -2300,6 +2572,7 @@ export const useAppStore = create<AppState>()(
         datasets: s.datasets,
         testConfigs: s.testConfigs,
         qaRuns: s.qaRuns,
+        loadTestRuns: s.loadTestRuns,
         capacity: s.capacity,
         alertKeys: s.alertKeys,
       }),

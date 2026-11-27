@@ -7,7 +7,7 @@ import {
   type AsrClip,
   type TestCaseSeed,
 } from '@/data/seed'
-import type { CatalogItem, ComputeTier, Environment, Provider } from '@/data/types'
+import type { CatalogItem, Environment, Provider } from '@/data/types'
 
 const DAY = 86_400_000
 
@@ -248,65 +248,4 @@ export function runTestCase(tc: TestCaseSeed, model: CatalogItem, providers: Pro
         ? `Output does not contain “${tc.expected}”.`
         : `Similarity ${(0.35 + rand() * 0.3).toFixed(2)} is below 0.80.`
   return { output, passed, reason, latencyMs }
-}
-
-/* ---------- load tests ---------- */
-
-export const P95_THRESHOLD_MS = 800
-export const ERROR_THRESHOLD_PCT = 1
-
-/** Approximate sustained requests per second for each tier. */
-export const TIER_CAPACITY: Record<ComputeTier, number> = { cpu: 40, t4: 120, l4: 180, a10: 250, a100: 600 }
-
-export interface LoadConfig {
-  vus: number
-  rampUpSec: number
-  durationMin: number
-}
-
-export interface LoadPoint {
-  t: number
-  vus: number
-  p50: number
-  p95: number
-  rps: number
-  errorPct: number
-}
-
-export const LOAD_TICKS = 30
-export const LOAD_TICK_MS = 500
-
-export function loadPoint(cfg: LoadConfig, env: Environment, catalog: CatalogItem[], tick: number): LoadPoint {
-  const rand = seededRandom(hashString(`${env.id}:${cfg.vus}:${tick}`))
-  const totalSec = cfg.rampUpSec + cfg.durationMin * 60
-  const t = Math.round((totalSec * tick) / LOAD_TICKS)
-  const vus = Math.round(Math.min(cfg.vus, cfg.rampUpSec ? (cfg.vus * t) / cfg.rampUpSec : cfg.vus))
-  const capacity = TIER_CAPACITY[env.spec.compute]
-  const demand = vus * 0.8
-  const u = demand / capacity
-  const hosted = env.spec.llms.some((l) => catalog.find((c) => c.id === l.id)?.hosting === 'hosted')
-  const base = hosted ? 300 : 210
-  const jitter = 0.92 + rand() * 0.16
-  const p50 = Math.round(base * (1 + Math.pow(Math.min(u, 1.6), 3) * 0.9) * jitter)
-  const p95 = Math.min(30_000, Math.round(p50 * (1.7 + Math.max(0, u - 0.75) * 2.4) * (0.95 + rand() * 0.1)))
-  const rps = Math.round(Math.min(demand, capacity * (1 - Math.max(0, u - 1) * 0.1)) * (0.96 + rand() * 0.08))
-  const errorPct = Math.max(0, u > 1 ? (u - 1) * 14 + rand() * 1.5 : rand() * 0.3)
-  return { t, vus, p50, p95, rps, errorPct: Math.round(errorPct * 100) / 100 }
-}
-
-export interface LoadVerdict {
-  passed: boolean
-  p95: number
-  errorPct: number
-  peakRps: number
-}
-
-export function loadVerdict(points: LoadPoint[], cfg: LoadConfig): LoadVerdict {
-  const steady = points.filter((p) => p.t >= cfg.rampUpSec && p.vus > 0)
-  const sample = steady.length ? steady : points
-  const sortedP95 = sample.map((p) => p.p95).sort((a, b) => a - b)
-  const p95 = sortedP95[Math.floor(sortedP95.length * 0.95)] ?? sortedP95[sortedP95.length - 1] ?? 0
-  const errorPct = sample.reduce((s, p) => s + p.errorPct, 0) / Math.max(sample.length, 1)
-  const peakRps = Math.max(...points.map((p) => p.rps), 0)
-  return { passed: p95 < P95_THRESHOLD_MS && errorPct < ERROR_THRESHOLD_PCT, p95, errorPct: Math.round(errorPct * 100) / 100, peakRps }
 }

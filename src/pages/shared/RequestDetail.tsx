@@ -12,9 +12,10 @@ import { formatInt, relativeTime } from '@/lib/format'
 import { purposeLabel, roleLabel } from '@/lib/labels'
 import { allocationOf, tenantAllocated } from '@/lib/quota'
 import { diffSpecs } from '@/lib/spec'
-import { envPath, requestsPath } from '@/lib/paths'
+import { envPath, loadTestPath, requestsPath } from '@/lib/paths'
+import { InfraDetailsCard } from '@/components/loadtest/InfraDetailsCard'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { StatusBadge, Tag } from '@/components/shared/StatusBadge'
+import { LoadHealthBadge, StatusBadge, Tag } from '@/components/shared/StatusBadge'
 import { LifecycleTimeline, futureSteps, mergedHistory } from '@/components/shared/LifecycleTimeline'
 import { RequestActions, useRequestQuota } from '@/components/shared/RequestActions'
 import { SpecSummary } from '@/components/shared/SpecSummary'
@@ -127,6 +128,37 @@ export default function RequestDetail() {
             <LifecycleTimeline events={events} future={future} users={users} />
           </Card>
 
+          {request.evidence && (
+            <Card title="Evidence from load test">
+              <div className="flex flex-col gap-3 text-sm">
+                <p className="flex flex-wrap items-center gap-2">
+                  <LoadHealthBadge health={request.evidence.health} />
+                  <span className="text-text-primary">{request.evidence.testLabel}</span>
+                </p>
+                <ul className="flex flex-col gap-1.5">
+                  {request.evidence.bottlenecks.map((b) => (
+                    <li key={b} className="rounded-control bg-bg-subtle px-3 py-2 text-text-primary">
+                      {b}
+                    </li>
+                  ))}
+                </ul>
+                <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-[150px_minmax(0,1fr)]">
+                  <dt className="text-text-secondary">Recommendation</dt>
+                  <dd className="text-text-primary">{request.evidence.recommendation}</dd>
+                  <dt className="text-text-secondary">Expected</dt>
+                  <dd className="text-text-primary">{request.evidence.expectedImprovement}</dd>
+                  <dt className="text-text-secondary">Extra cost</dt>
+                  <dd className="tabular text-text-primary">
+                    {request.evidence.extraMonthlyCost >= 0 ? '+' : '−'}₹{formatInt(Math.abs(request.evidence.extraMonthlyCost))} a month
+                  </dd>
+                </dl>
+                <Link to={loadTestPath(scope.role, request.evidence.loadTestRunId)} className="link self-start">
+                  Open the load test report
+                </Link>
+              </div>
+            </Card>
+          )}
+
           {requested.length > 0 && (
             <Card title="What this change asks for">
               <ul className="flex flex-col gap-2">
@@ -161,6 +193,8 @@ export default function RequestDetail() {
           <Card title="Specification">
             <SpecSummary spec={request.spec} catalog={catalog} projects={projects} />
           </Card>
+
+          {request.spec.loadTest && <InfraDetailsCard spec={request.spec} tenantId={request.tenantId} title={request.kind === 'change' ? 'Infrastructure after this change' : 'Infrastructure to be provisioned'} />}
 
           <Card title={`Comments (${request.comments.length})`}>
             {request.comments.length > 0 ? (

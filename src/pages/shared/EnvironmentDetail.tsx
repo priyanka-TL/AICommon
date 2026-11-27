@@ -16,7 +16,9 @@ import { autoShutdownLabel, CATEGORY_SINGULAR, COMPUTE_TIERS, dataClassLabel, pu
 import { initialLogs, makeLogLine, type LogLine } from '@/lib/mock'
 import { axisProps, CHART_COLORS, CHART_GRID } from '@/lib/chart'
 import { allocationOf } from '@/lib/quota'
-import { editEnvPath, itemPath, requestPath } from '@/lib/paths'
+import { editEnvPath, envPath, itemPath, loadTestPath, requestPath } from '@/lib/paths'
+import { isLoadTestEnv } from '@/lib/loadtest'
+import { LoadTestWorkspace } from '@/components/loadtest/LoadTestWorkspace'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { KpiCard } from '@/components/shared/KpiCard'
@@ -225,6 +227,7 @@ export default function EnvironmentDetail() {
   const request = useAppStore((s) => s.requests.find((r) => r.id === env?.requestId))
   const pendingChange = useAppStore((s) => s.requests.find((r) => r.envId === id && r.kind === 'change' && !['approved', 'rejected', 'cancelled', 'draft'].includes(r.status)))
   const testRuns = useAppStore((s) => s.testRuns.filter((t) => t.envId === id))
+  const loadTestRunsOf = useAppStore((s) => s.loadTestRuns.filter((r) => r.envId === id))
   const extendEnv = useAppStore((s) => s.extendEnv)
   const { actionsFor, dialogs } = useEnvLifecycle()
   const [reveal, setReveal] = useState(false)
@@ -263,7 +266,9 @@ export default function EnvironmentDetail() {
   const actions = actionsFor(env)
   const monitoringBlocked = NO_MONITORING[env.status]
   const tabParam = params.get('tab')
-  const tab = tabParam === 'monitoring' && !monitoringBlocked ? 'monitoring' : tabParam === 'tests' || tabParam === 'projects' || tabParam === 'capabilities' ? tabParam : 'overview'
+  const loadTab = isLoadTestEnv(env) && !['provisioning', 'provisioning_failed'].includes(env.status)
+  const tab = tabParam === 'monitoring' && !monitoringBlocked ? 'monitoring' : tabParam === 'load' && loadTab ? 'load' : tabParam === 'tests' || tabParam === 'projects' || tabParam === 'capabilities' ? tabParam : 'overview'
+  const loadTestRunIds = new Set(loadTestRunsOf.map((r) => r.id))
   const openDeployment = params.get('deployment')
   const setOpenDeployment = (depId: string | null) => {
     const next = new URLSearchParams(params)
@@ -319,14 +324,21 @@ export default function EnvironmentDetail() {
               </>
             )}
             <OpenTerminalButton env={env} />
-            {scope.role === 'qa' && env.status === 'active' && (
+            {isLoadTestEnv(env) && env.status === 'active' && scope.role !== 'super_admin' && tab !== 'load' && (
+              <Button asChild>
+                <Link to={`${envPath(scope.role, env.id)}?tab=load`}>
+                  <FlaskConical /> Run load test
+                </Link>
+              </Button>
+            )}
+            {scope.role === 'qa' && env.status === 'active' && !isLoadTestEnv(env) && (
               <Button asChild>
                 <Link to={`/qa/functional?env=${env.id}`}>
                   <FlaskConical /> Test this environment
                 </Link>
               </Button>
             )}
-            {scope.role === 'user' && env.status === 'active' && !actions.some((a) => a.tone === 'primary') && (
+            {scope.role === 'user' && env.status === 'active' && !isLoadTestEnv(env) && !actions.some((a) => a.tone === 'primary') && (
               <Button asChild>
                 <Link to={`/app/testing?env=${env.id}`}>
                   <FlaskConical /> Test this environment
@@ -419,6 +431,7 @@ export default function EnvironmentDetail() {
           ) : (
             <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
           )}
+          {loadTab && <TabsTrigger value="load">Load testing ({loadTestRunsOf.length})</TabsTrigger>}
           <TabsTrigger value="tests">Tests ({testRuns.length})</TabsTrigger>
         </TabsList>
 
@@ -611,6 +624,8 @@ export default function EnvironmentDetail() {
 
         <TabsContent value="monitoring">{!monitoringBlocked && tab === 'monitoring' && <MonitoringPanel env={env} catalog={catalog} />}</TabsContent>
 
+        {loadTab && <TabsContent value="load">{tab === 'load' && <LoadTestWorkspace env={env} />}</TabsContent>}
+
         <TabsContent value="tests">
           <section className="card p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -631,7 +646,15 @@ export default function EnvironmentDetail() {
                   <li key={t.id} className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0">
                     {t.passed ? <CheckCircle2 className="size-4 text-teal" aria-hidden /> : <XCircle className="size-4 text-red-text" aria-hidden />}
                     <Tag>{t.kind === 'load' ? 'Load test' : 'Functional'}</Tag>
-                    <span className="min-w-0 flex-1 text-sm text-text-primary">{t.summary}</span>
+                    <span className="min-w-0 flex-1 text-sm text-text-primary">
+                      {t.loadTestRunId && loadTestRunIds.has(t.loadTestRunId) ? (
+                        <Link to={loadTestPath(scope.role, t.loadTestRunId)} className="link">
+                          {t.summary}
+                        </Link>
+                      ) : (
+                        t.summary
+                      )}
+                    </span>
                     <span className="text-caption text-text-muted">
                       {users.find((u) => u.id === t.actorId)?.name} · {relativeTime(t.at)}
                     </span>

@@ -32,6 +32,7 @@ export const PROCESS_MANAGERS: { value: ProcessManager; label: string; file: str
   { value: 'systemd', label: 'systemd service', file: 'systemd unit' },
   { value: 'pm2', label: 'PM2', file: 'PM2 ecosystem file' },
   { value: 'compose', label: 'Docker Compose', file: 'docker-compose.yml' },
+  { value: 'kubernetes', label: 'Kubernetes', file: 'Kubernetes manifests' },
 ]
 export const pmLabel = (p: ProcessManager) => PROCESS_MANAGERS.find((x) => x.value === p)!.label
 
@@ -417,6 +418,79 @@ export function composeFile(ctx: GenContext) {
   ].join('\n')
 }
 
+/** Deployment, Service, HorizontalPodAutoscaler and Ingress for a load-testing cluster. */
+export function k8sManifests(ctx: GenContext) {
+  const c = ctx.dep.config
+  const svc = ctx.dep.serviceName
+  const lt = ctx.env.spec.loadTest
+  const scaling = lt?.scaling
+  const vars = inlineVars(ctx)
+  const host = c.domain.trim() || envHost(ctx.env)
+  const ingressClass = ctx.env.spec.providerId === 'ip-aws' ? 'alb' : ctx.env.spec.providerId === 'ip-azure' ? 'azure-application-gateway' : 'gce'
+  const image = `registry.aicommons.example/${svc}:latest`
+  const podCpu = scaling ? `${Math.round(scaling.podVcpu * 1000)}m` : `${Math.round(c.limits.vcpu * 1000)}m`
+  const podRam = scaling ? `${Math.round(scaling.podRamGb * 1024)}Mi` : `${Math.round(c.limits.ramGb * 1024)}Mi`
+  return [
+    'apiVersion: apps/v1',
+    'kind: Deployment',
+    'metadata:',
+    `  name: ${svc}`,
+    'spec:',
+    `  replicas: ${scaling?.minPods ?? 2}`,
+    '  selector:',
+    `    matchLabels: { app: ${svc} }`,
+    '  template:',
+    '    metadata:',
+    `      labels: { app: ${svc} }`,
+    '    spec:',
+    '      containers:',
+    `        - name: ${svc}`,
+    `          image: ${image}`,
+    `          ports: [{ containerPort: ${c.port} }]`,
+    ...(vars.length ? ['          env:', ...vars.map((v) => `            - { name: ${v.key}, value: ${JSON.stringify(v.value)} }`)] : []),
+    `          envFrom: [{ secretRef: { name: ${svc}-keys } }]`,
+    '          resources:',
+    `            requests: { cpu: ${podCpu}, memory: ${podRam} }`,
+    `            limits: { cpu: ${podCpu}, memory: ${podRam} }`,
+    `          readinessProbe: { httpGet: { path: ${c.healthPath}, port: ${c.port} }, periodSeconds: 5 }`,
+    `          livenessProbe: { httpGet: { path: ${c.healthPath}, port: ${c.port} }, periodSeconds: 10, failureThreshold: 3 }`,
+    '---',
+    'apiVersion: v1',
+    'kind: Service',
+    'metadata:',
+    `  name: ${svc}`,
+    'spec:',
+    `  selector: { app: ${svc} }`,
+    `  ports: [{ port: 80, targetPort: ${c.port} }]`,
+    '---',
+    'apiVersion: autoscaling/v2',
+    'kind: HorizontalPodAutoscaler',
+    'metadata:',
+    `  name: ${svc}`,
+    'spec:',
+    `  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ${svc} }`,
+    `  minReplicas: ${scaling?.minPods ?? 2}`,
+    `  maxReplicas: ${scaling?.maxPods ?? 8}`,
+    '  metrics:',
+    `    - type: Resource`,
+    `      resource: { name: cpu, target: { type: Utilization, averageUtilization: ${scaling?.hpaCpuPct ?? 70} } }`,
+    '---',
+    'apiVersion: networking.k8s.io/v1',
+    'kind: Ingress',
+    'metadata:',
+    `  name: ${svc}`,
+    'spec:',
+    `  ingressClassName: ${ingressClass}`,
+    '  rules:',
+    `    - host: ${host}`,
+    '      http:',
+    '        paths:',
+    `          - path: ${c.basePath || '/'}`,
+    '            pathType: Prefix',
+    `            backend: { service: { name: ${svc}, port: { number: 80 } } }`,
+  ].join('\n')
+}
+
 /** Where the static build output lives, guessed from the build command. */
 const staticOut = (svc: string) => `${dir(svc)}/dist`
 
@@ -484,6 +558,7 @@ export function serviceFile(ctx: GenContext): { label: string; path: string; con
   if (isStatic(c)) return null
   if (c.processManager === 'pm2') return { label: 'PM2 ecosystem file', path: `${dir(svc)}/ecosystem.config.js`, content: pm2Ecosystem(ctx) }
   if (c.processManager === 'compose') return { label: 'docker-compose.yml', path: `${dir(svc)}/docker-compose.yml`, content: composeFile(ctx) }
+  if (c.processManager === 'kubernetes') return { label: 'Kubernetes manifests', path: `${dir(svc)}/k8s.yaml`, content: k8sManifests(ctx) }
   return { label: 'systemd unit', path: `/etc/systemd/system/${svc}.service`, content: systemdUnit(ctx) }
 }
 
@@ -507,7 +582,9 @@ export function guideSteps(ctx: GenContext): GuideStep[] {
   const runtimeLines =
     c.runtime === 'python'
       ? [`sudo apt-get update`, `sudo apt-get install -y python${versionLabel(c.runtimeVersion)} python${versionLabel(c.runtimeVersion)}-venv nginx`]
-      : c.runtime === 'docker' || c.processManager === 'compose'
+      : c.processManager === 'kubernetes'
+        ? ['sudo snap install kubectl --classic', 'sudo apt-get install -y docker.io', `# Cluster credentials are set up for the deploy user on ${ctx.env.spec.name}`, 'kubectl get nodes']
+        : c.runtime === 'docker' || c.processManager === 'compose'
         ? ['sudo apt-get update', 'sudo apt-get install -y docker.io docker-compose-v2 nginx', 'sudo usermod -aG docker deploy']
         : [
             'sudo apt-get update && sudo apt-get install -y nginx',
@@ -611,7 +688,9 @@ export function guideSteps(ctx: GenContext): GuideStep[] {
       ? '# nothing to start for a static site'
       : c.processManager === 'pm2'
         ? [`pm2 start ${d}/ecosystem.config.js`, 'pm2 save', 'sudo env PATH=$PATH pm2 startup systemd -u deploy --hp /home/deploy'].join('\n')
-        : c.processManager === 'compose'
+        : c.processManager === 'kubernetes'
+          ? [`cd ${d}`, `docker build -t registry.aicommons.example/${svc}:latest .`, `docker push registry.aicommons.example/${svc}:latest`, 'kubectl apply -f k8s.yaml', `kubectl rollout status deployment/${svc}`].join('\n')
+          : c.processManager === 'compose'
           ? [`cd ${d}`, ...(c.runtime === 'docker' ? ['docker compose build'] : []), 'docker compose up -d'].join('\n')
           : ['sudo systemctl daemon-reload', `sudo systemctl enable --now ${svc}`, `systemctl status ${svc} --no-pager`].join('\n'),
     codeLabel: 'Shell · environment',
@@ -658,7 +737,9 @@ export function guideSteps(ctx: GenContext): GuideStep[] {
       ? `sudo tail -f /var/log/nginx/${svc}.access.log /var/log/nginx/${svc}.error.log`
       : c.processManager === 'pm2'
         ? `pm2 logs ${svc}`
-        : c.processManager === 'compose'
+        : c.processManager === 'kubernetes'
+          ? `kubectl logs -f deployment/${svc}`
+          : c.processManager === 'compose'
           ? `cd ${d} && docker compose logs -f ${svc}`
           : `journalctl -u ${svc} -f`,
     codeLabel: 'Shell · environment',
@@ -773,7 +854,9 @@ export function simulateSteps(ctx: GenContext & { breakBuild?: boolean; commit: 
       lines:
         c.processManager === 'pm2'
           ? [`$ pm2 start ecosystem.config.js`, `[PM2] App [${svc}] launched (1 instances)`]
-          : c.processManager === 'compose'
+          : c.processManager === 'kubernetes'
+            ? ['$ kubectl apply -f k8s.yaml', `deployment.apps/${svc} configured`, `horizontalpodautoscaler.autoscaling/${svc} configured`, `$ kubectl rollout status deployment/${svc}`, `deployment "${svc}" successfully rolled out (${ctx.env.spec.loadTest?.scaling.minPods ?? 2} pods ready)`]
+            : c.processManager === 'compose'
             ? ['$ docker compose up -d', `Container ${svc}  Started`]
             : [`$ sudo systemctl enable --now ${svc}`, `Created symlink /etc/systemd/system/multi-user.target.wants/${svc}.service`, `● ${svc}.service - active (running)`],
     })
@@ -784,7 +867,7 @@ export function simulateSteps(ctx: GenContext & { breakBuild?: boolean; commit: 
   out.push({
     key: 'logs',
     lines: [
-      isStatic(c) ? `$ sudo tail -n 3 /var/log/nginx/${svc}.access.log` : c.processManager === 'pm2' ? `$ pm2 logs ${svc} --lines 3 --nostream` : c.processManager === 'compose' ? `$ docker compose logs --tail 3 ${svc}` : `$ journalctl -u ${svc} -n 3 --no-pager`,
+      isStatic(c) ? `$ sudo tail -n 3 /var/log/nginx/${svc}.access.log` : c.processManager === 'pm2' ? `$ pm2 logs ${svc} --lines 3 --nostream` : c.processManager === 'kubernetes' ? `$ kubectl logs deployment/${svc} --tail 3` : c.processManager === 'compose' ? `$ docker compose logs --tail 3 ${svc}` : `$ journalctl -u ${svc} -n 3 --no-pager`,
       isStatic(c) ? '127.0.0.1 - - "GET / HTTP/1.1" 200 1543' : `Listening on 127.0.0.1:${c.port}`,
     ],
   })
@@ -894,11 +977,14 @@ export function canManageEnvProjects(user: Pick<User, 'id' | 'role' | 'tenantId'
 
 /** Configure and deploy one project: anyone who can manage the environment, plus the project's owner and editors. */
 export function canOperateDeployment(
-  user: Pick<User, 'id' | 'role' | 'tenantId'>,
-  env: Pick<Environment, 'ownerId' | 'tenantId' | 'accessUserIds'>,
-  project: Pick<Project, 'memberIds' | 'memberAccess' | 'ownerId'> | undefined,
+  user: Pick<User, 'id' | 'role' | 'tenantId'> & { qa?: User['qa'] },
+  env: Pick<Environment, 'ownerId' | 'tenantId' | 'accessUserIds'> & { spec?: Pick<Environment['spec'], 'purpose'> },
+  project: (Pick<Project, 'memberIds' | 'memberAccess' | 'ownerId'> & { id?: string }) | undefined,
 ) {
   if (canManageEnvProjects(user, env)) return true
+  // QA Engineers deploy the project they test onto a load-testing environment.
+  if (user.role === 'qa' && user.tenantId === env.tenantId && env.spec?.purpose === 'load-testing' && project?.id)
+    return !!user.qa?.tenantWideAllowed || !!user.qa?.projectIds.includes(project.id) || !!env.accessUserIds?.includes(user.id)
   if (user.role !== 'user' || user.tenantId !== env.tenantId || !project) return false
   return project.ownerId === user.id || (project.memberIds.includes(user.id) && project.memberAccess[user.id] === 'editor')
 }

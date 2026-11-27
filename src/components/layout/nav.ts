@@ -160,6 +160,7 @@ const SEGMENT_LABELS: Record<string, string> = {
   'provider-requests': 'Provider requests',
   capacity: 'Platform capacity',
   testing: 'Testing',
+  'load-tests': 'Load tests',
   monitoring: 'Monitoring',
   audit: 'Audit log',
   suggestions: 'Capability suggestions',
@@ -183,5 +184,6 @@ export function segmentLabel(seg: string, role: Role, prev?: string) {
   if (seg === 'new' && prev === 'projects') return 'New project'
   if ((seg === 'requests' || seg === 'suggestions') && role === 'user') return 'My requests'
   if (seg === 'environments' && role === 'qa') return 'Environments'
+  if (seg === 'compare' && prev === 'load-tests') return 'Compare'
   return SEGMENT_LABELS[seg]
 }

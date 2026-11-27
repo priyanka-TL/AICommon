@@ -38,6 +38,20 @@ export function diffSpecs(from: EnvSpec, to: EnvSpec, catalog: CatalogItem[], pr
   push('Capabilities', list(from.capabilities), list(to.capabilities))
   push('Data classification', dataClassLabel(from.dataClassification), dataClassLabel(to.dataClassification))
   push('Personal identifiers', from.containsPii ? 'Yes' : 'No', to.containsPii ? 'Yes' : 'No')
+
+  const a = from.loadTest
+  const b = to.loadTest
+  if (a || b) {
+    const pods = (l = a) => (l ? `${l.scaling.minPods}–${l.scaling.maxPods}` : 'None')
+    push('Platform', a?.platform === 'kubernetes' ? 'Kubernetes' : a ? 'Docker' : 'None', b?.platform === 'kubernetes' ? 'Kubernetes' : b ? 'Docker' : 'None')
+    push('Project under test', a ? projectName(a.targetProjectId) : 'None', b ? projectName(b.targetProjectId) : 'None')
+    push('Pods', pods(a), pods(b))
+    push('Autoscaling CPU target', a ? `${a.scaling.hpaCpuPct}%` : 'None', b ? `${b.scaling.hpaCpuPct}%` : 'None')
+    push('Pod size', a ? `${a.scaling.podVcpu} vCPU · ${a.scaling.podRamGb} GB` : 'None', b ? `${b.scaling.podVcpu} vCPU · ${b.scaling.podRamGb} GB` : 'None')
+    push('Node autoscaling', a?.scaling.nodeAutoscaling ? `Up to ${a.scaling.maxNodes} nodes` : 'Off', b?.scaling.nodeAutoscaling ? `Up to ${b.scaling.maxNodes} nodes` : 'Off')
+    push('Network', a ? `${a.network.vpcCidr} · ${a.network.subnet} · ${a.network.loadBalancer} load balancer` : 'None', b ? `${b.network.vpcCidr} · ${b.network.subnet} · ${b.network.loadBalancer} load balancer` : 'None')
+    push('After testing', a ? (a.afterTesting === 'retain' ? 'Keep' : `Deprovision after ${a.deprovisionAfterHours} h`) : 'None', b ? (b.afterTesting === 'retain' ? 'Keep' : `Deprovision after ${b.deprovisionAfterHours} h`) : 'None')
+  }
   return changes
 }
 
@@ -48,5 +62,8 @@ export function addsInfrastructure(from: EnvSpec, to: EnvSpec) {
   if (TIER_RANK[to.compute] > TIER_RANK[from.compute]) return true
   const a = allocationOf(from)
   const b = allocationOf(to)
-  return RESOURCES.some((r) => b[r.key] > a[r.key])
+  if (RESOURCES.some((r) => b[r.key] > a[r.key])) return true
+  // Load-testing clusters: a higher node ceiling can add machines later.
+  const ceiling = (s: EnvSpec) => (s.loadTest?.platform === 'kubernetes' && s.loadTest.scaling.nodeAutoscaling ? Math.max(s.loadTest.scaling.maxNodes, s.instanceCount) : s.instanceCount)
+  return ceiling(to) > ceiling(from)
 }

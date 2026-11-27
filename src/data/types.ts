@@ -143,6 +143,8 @@ export interface EnvSpec {
   dataClassification: DataClassification
   containsPii: boolean
   justification: string
+  /** Only for purpose 'load-testing': what is tested, on which platform, and how the network is set up. */
+  loadTest?: LoadTestSetup
 }
 
 export type RequestStatus =
@@ -202,6 +204,19 @@ export interface EnvRequest {
   /** 'admin': created directly by a Super Admin or Tenant Admin (or escalated from that flow). */
   origin?: 'admin'
   admin?: AdminCreation
+  /** Upgrade requests raised from a load test carry its findings. */
+  evidence?: LoadEvidence
+}
+
+/** What a load test found, attached to the upgrade request it raised. */
+export interface LoadEvidence {
+  loadTestRunId: string
+  health: LoadHealth
+  testLabel: string
+  bottlenecks: string[]
+  recommendation: string
+  expectedImprovement: string
+  extraMonthlyCost: number
 }
 
 /** Ownership and reasons an admin chose when creating infrastructure directly. */
@@ -253,6 +268,8 @@ export interface Environment {
   adminCreated?: { byId: string; byRole: 'super_admin' | 'tenant_admin'; reason: string; overrideReason?: string }
   /** Terminates automatically at expiresAt (admin-set expiry). */
   autoTerminate?: boolean
+  /** Load-testing environments set to deprovision after their last test: when that happens (ISO). */
+  deprovisionAt?: string | null
 }
 
 export type CatalogStatus = 'active' | 'beta' | 'deprecated'
@@ -357,6 +374,8 @@ export interface TestRun {
   at: string
   summary: string
   passed: boolean
+  /** Load runs from the load testing workspace link to their report. */
+  loadTestRunId?: string
 }
 
 export type AuditEntity =
@@ -503,6 +522,8 @@ export interface QaRun {
   models: ModelSummary[]
   /** Load runs keep their headline numbers here. */
   load?: { vus: number; rps: number; p95: number; errorPct: number }
+  /** The full load test run, for runs started from the load testing workspace. */
+  loadRunId?: string
 }
 
 /* ---------- infrastructure providers ---------- */
@@ -518,6 +539,8 @@ export interface Region {
   gpuTypes: GpuType[]
 }
 
+export type InstanceFamily = 'burstable' | 'general' | 'compute' | 'memory' | 'gpu'
+
 export interface InstanceType {
   id: string
   name: string
@@ -527,6 +550,11 @@ export interface InstanceType {
   gpuCount: number
   /** ₹ per hour */
   hourlyRate: number
+  /** Optional detail shown when sizing load-testing environments. */
+  family?: InstanceFamily
+  arch?: 'x86' | 'arm'
+  /** Network bandwidth, up to this many Gbps. */
+  networkGbps?: number
 }
 
 export interface RateCard {
@@ -619,11 +647,42 @@ export interface ProviderRequest {
 /* ---------- deployments (project ↔ environment) ---------- */
 
 export type Runtime = 'node' | 'python' | 'docker' | 'static'
-export type ProcessManager = 'systemd' | 'pm2' | 'compose'
+export type ProcessManager = 'systemd' | 'pm2' | 'compose' | 'kubernetes'
 export type DeploymentStatus = 'not_deployed' | 'deploying' | 'running' | 'failed' | 'stopped'
 export type DeployStepKey = 'connect' | 'runtime' | 'clone' | 'env' | 'install' | 'build' | 'pre' | 'service' | 'start' | 'nginx' | 'health' | 'post' | 'logs'
 /** How a project reaches a service-type capability the environment doesn't host. */
 export type ServiceAccess = 'environment' | 'platform' | 'external'
+
+export type ComponentKind = 'frontend' | 'backend' | 'worker' | 'database' | 'cache'
+
+/** One part of a multi-tier service: pods on the environment's cluster, or a managed cloud service. */
+export interface ServiceComponent {
+  key: string
+  kind: ComponentKind
+  name: string
+  hosting: 'environment' | 'managed'
+  /* environment-hosted */
+  runtime?: Runtime
+  command?: string
+  port?: number
+  /** Kubernetes pods at rest; maxReplicas is the autoscaler's limit. */
+  replicas?: number
+  maxReplicas?: number
+  /** What the autoscaler watches, e.g. "CPU above 70%" or "queue length". */
+  scaleOn?: string
+  limits?: { vcpu: number; ramGb: number }
+  /** Path the load balancer routes to this part. */
+  ingressPath?: string
+  /** Worker processes per pod (Celery). */
+  concurrency?: number
+  /* managed */
+  service?: string
+  instanceClass?: string
+  engineVersion?: string
+  storageGb?: number
+  maxConnections?: number
+  multiAz?: boolean
+}
 export type DeployStepStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped'
 
 export type DeploymentSource = { kind: 'git'; repoUrl: string; branch: string } | { kind: 'upload'; fileName: string }
@@ -657,6 +716,8 @@ export interface DeploymentConfig {
   serviceAccess: Record<string, ServiceAccess>
   /** Version chosen when the project and the environment pin different versions of the same capability. */
   capabilityChoice: Record<string, string>
+  /** Parts of a multi-tier service. Absent for single-process deployments. */
+  components?: ServiceComponent[]
 }
 
 export interface DeployLogLine {
@@ -706,4 +767,208 @@ export interface Deployment {
   breakBuild?: boolean
   /** Stopped because the environment stopped; restarts with it. */
   stoppedWithEnv?: boolean
+}
+
+/* ---------- load testing ---------- */
+
+export type LoadTargetKind = 'api' | 'bot'
+export type LoadPlatform = 'kubernetes' | 'docker'
+
+export interface LoadScaling {
+  minPods: number
+  maxPods: number
+  /** The HorizontalPodAutoscaler adds pods when average CPU passes this. */
+  hpaCpuPct: number
+  podVcpu: number
+  podRamGb: number
+  nodeAutoscaling: boolean
+  maxNodes: number
+}
+
+export interface LoadNetwork {
+  vpcCidr: string
+  subnet: 'public' | 'private'
+  loadBalancer: 'application' | 'network'
+  publicEndpoint: boolean
+  /** Comma-separated CIDR ranges allowed to reach the endpoint. */
+  allowedCidrs: string
+}
+
+/** Asked when a load-testing environment is requested. */
+export interface LoadTestSetup {
+  targetKind: LoadTargetKind
+  /** Project deployed and tested on the environment; empty until chosen. */
+  targetProjectId: string
+  platform: LoadPlatform
+  scaling: LoadScaling
+  network: LoadNetwork
+  expectedPeakUsers: number
+  afterTesting: 'retain' | 'deprovision'
+  deprovisionAfterHours: number
+}
+
+export type LoadTestType = 'soak' | 'stress' | 'capacity' | 'spike' | 'scalability'
+export type LoadPhase = 'ramp_up' | 'steady' | 'peak' | 'ramp_down'
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+export type LoadHealth = 'healthy' | 'warning' | 'insufficient'
+
+export interface LoadEndpoint {
+  method: HttpMethod
+  path: string
+  /** Share of traffic, relative to the other endpoints. */
+  weight: number
+}
+
+/** Asked each time a load test is run. Phase lengths are in seconds of simulated time. */
+export interface LoadTestConfig {
+  type: LoadTestType
+  targetKind: LoadTargetKind
+  /** Project whose deployment is tested; empty for the environment's model API. */
+  targetProjectId: string
+  baseUrl: string
+  endpoints: LoadEndpoint[]
+  bots: { count: number; turns: number; prompts: string }
+  auth: { kind: 'none' | 'api_key' | 'bearer' | 'basic'; header: string; secretRef: string }
+  /** One "Name: value" header per line. */
+  headers: string
+  body: string
+  testData: { fileName: string; rows: number } | null
+  startUsers: number
+  concurrentUsers: number
+  peakUsers: number
+  /** 0 means no limit. */
+  rpsLimit: number
+  thinkTimeMs: number
+  rampUpSec: number
+  steadySec: number
+  peakSec: number
+  rampDownSec: number
+  targetP95Ms: number
+  maxErrorPct: number
+  /** 0 means no throughput target. */
+  targetRps: number
+}
+
+export interface LoadPoint {
+  /** Simulated seconds since the start. */
+  t: number
+  phase: LoadPhase
+  users: number
+  rps: number
+  requests: number
+  failed: number
+  avg: number
+  min: number
+  max: number
+  p50: number
+  p90: number
+  p95: number
+  p99: number
+  errorPct: number
+  cpu: number
+  mem: number
+  netMbps: number
+  disk: number
+  pods: number
+  nodes: number
+  restarts: number
+  healthyNodes: number
+}
+
+export interface LoadScalingEvent {
+  t: number
+  kind: 'pods_up' | 'pods_down' | 'node_added' | 'restart' | 'unhealthy' | 'at_max'
+  text: string
+}
+
+/** The infrastructure a run used, kept with the run so later changes don't rewrite history. */
+export interface LoadInfraSnapshot {
+  providerId: string
+  regionId: string
+  instanceTypeId: string
+  instanceName: string
+  family: InstanceFamily
+  arch: 'x86' | 'arm'
+  vcpu: number
+  ramGb: number
+  gpuType: GpuType | 'none'
+  instanceCount: number
+  platform: LoadPlatform
+  scaling: LoadScaling
+  storageGb: number
+  monthlyCost: number
+  /** Parts of a multi-tier service (frontend, API, workers, managed database), when the target has them. */
+  components?: ServiceComponent[]
+}
+
+export interface LoadSummary {
+  totalRequests: number
+  successful: number
+  failed: number
+  peakRps: number
+  steadyRps: number
+  avgMs: number
+  minMs: number
+  maxMs: number
+  p50: number
+  p90: number
+  p95: number
+  p99: number
+  steadyP95: number
+  peakP95: number
+  errorPct: number
+  peakUsers: number
+  /** Most users served within the p95 and error targets. */
+  maxUsersWithinTarget: number
+  maxCpu: number
+  avgCpu: number
+  maxMem: number
+  memGrowth: number
+  maxPods: number
+  maxNodes: number
+  restarts: number
+}
+
+export interface LoadRecommendation {
+  title: string
+  detail: string
+  spec: EnvSpec
+  /** Simulated p95 and error rate on the recommended setup. */
+  expectedP95Ms: number
+  expectedErrorPct: number
+  expectedHealth: LoadHealth
+  extraMonthlyCost: number
+  /** Changes that add no infrastructure apply straight away. */
+  addsInfrastructure: boolean
+}
+
+export interface LoadAssessment {
+  health: LoadHealth
+  headline: string
+  bottlenecks: { severity: 'critical' | 'warning'; text: string }[]
+  recommendations: LoadRecommendation[]
+}
+
+export interface LoadTestRun {
+  id: string
+  tenantId: string
+  envId: string
+  projectId: string
+  actorId: string
+  actorRole: Role
+  startedAt: string
+  finishedAt: string | null
+  status: 'running' | 'completed' | 'stopped'
+  ticksDone: number
+  config: LoadTestConfig
+  infra: LoadInfraSnapshot
+  points: LoadPoint[]
+  events: LoadScalingEvent[]
+  summary: LoadSummary | null
+  assessment: LoadAssessment | null
+  upgradeRequestId?: string
+  /** A recommendation that needed no new infrastructure and was applied straight away. */
+  appliedChange?: string
+  /** Why a run ended early. */
+  stopReason?: string
 }

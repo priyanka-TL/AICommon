@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { segmentLabel } from './nav'
+import { runTitle } from '@/lib/loadtest'
 
 function Breadcrumb() {
   const { pathname } = useLocation()
@@ -37,6 +38,7 @@ function Breadcrumb() {
   const projects = useAppStore((s) => s.projects)
   const infraProviders = useAppStore((s) => s.infraProviders)
   const providerRequests = useAppStore((s) => s.providerRequests)
+  const loadTestRuns = useAppStore((s) => s.loadTestRuns)
   if (!user) return null
 
   const segs = pathname.split('/').filter(Boolean)
@@ -48,6 +50,10 @@ function Breadcrumb() {
         environments.find((e) => e.id === seg)?.spec.name ??
         requests.find((r) => r.id === seg)?.spec.name ??
         projects.find((p) => p.id === seg)?.name ??
+        (() => {
+          const r = loadTestRuns.find((x) => x.id === seg)
+          return r ? runTitle(r) : undefined
+        })() ??
         infraProviders.find((p) => p.id === seg)?.name ??
         (() => {
           const pr = providerRequests.find((x) => x.id === seg)

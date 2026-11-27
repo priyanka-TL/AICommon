@@ -104,3 +104,17 @@ export function ProviderRequestBadge({ status, className }: { status: ProviderRe
   const [style, label] = PROVIDER_REQUEST_STYLE[status]
   return <StatusBadge status={style} label={label} className={className} />
 }
+
+/** Load test health: Healthy (teal), Warning (tangerine), Insufficient (red). */
+export function LoadHealthBadge({ health, className }: { health: 'healthy' | 'warning' | 'insufficient'; className?: string }) {
+  if (health === 'healthy') return <StatusBadge status="active" label="Healthy" className={className} />
+  if (health === 'warning') return <StatusBadge status="suspended" label="Warning" className={className} />
+  return <StatusBadge status="rejected" label="Insufficient" className={className} />
+}
+
+/** A load test run: running, stopped early, or its health once complete. */
+export function LoadRunBadge({ run, className }: { run: { status: 'running' | 'completed' | 'stopped'; assessment: { health: 'healthy' | 'warning' | 'insufficient' } | null }; className?: string }) {
+  if (run.status === 'running') return <StatusBadge status="provisioning" label="Running" className={className} />
+  if (run.status === 'stopped') return <StatusBadge status="stopped" label="Stopped early" className={className} />
+  return run.assessment ? <LoadHealthBadge health={run.assessment.health} className={className} /> : <StatusBadge status="stopped" label="No result" className={className} />
+}

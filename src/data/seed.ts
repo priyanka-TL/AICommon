@@ -16,6 +16,7 @@ import type {
   InstanceType,
   LifecycleEvent,
   Language,
+  LoadTestRun,
   LifecycleStatus,
   Notification,
   Project,
@@ -40,7 +41,7 @@ import type {
 import { SEEDED_BUILD_ERROR, STEP_ORDER } from '@/lib/deploy'
 
 /** Bump to discard everyone's saved state and load this seed. */
-export const SEED_VERSION = 'v8'
+export const SEED_VERSION = 'v10'
 
 export const DEFAULT_TENANT_ID = 't-default'
 export const SUPER_ADMIN_ID = 'u-super'
@@ -160,7 +161,7 @@ export const seedTenants: Tenant[] = [
     ],
     connectedKeys: ['SARVAM_API_KEY', 'OPENAI_API_KEY', 'QDRANT_API_KEY'],
     approvedProviders: [
-      approval('ip-aws', ['aws-mum', 'aws-hyd', 'aws-sin'], 60000, 180),
+      approval('ip-aws', ['aws-mum', 'aws-hyd', 'aws-sin'], 80000, 180),
       approval('ip-e2e', ['e2e-del', 'e2e-mum'], 95000, 180),
     ],
     status: 'active',
@@ -215,7 +216,7 @@ export const seedUsers: User[] = [
   u('u-sl-kiran', 'Kiran Hegde', 'kiran.hegde@shikshalokam.org', 'Backend developer', SL, 'user', hoursAgo(50)),
   u('u-sl-fatima', 'Fatima Sheikh', 'fatima.sheikh@shikshalokam.org', 'Speech researcher', SL, 'user', hoursAgo(8)),
   u('u-sl-vikram', 'Vikram Patil', 'vikram.patil@shikshalokam.org', 'Intern', SL, 'user', at(45), 'deactivated'),
-  { ...u('u-sl-qa', 'Lakshmi Iyer', 'qa@shikshalokam.org', 'QA engineer', SL, 'qa', hoursAgo(7)), qa: { projectIds: ['p-sl-teacher', 'p-sl-edu'], tenantWideAllowed: false } },
+  { ...u('u-sl-qa', 'Lakshmi Iyer', 'qa@shikshalokam.org', 'QA engineer', SL, 'qa', hoursAgo(7)), qa: { projectIds: ['p-sl-teacher', 'p-sl-edu', 'p-sl-mitra'], tenantWideAllowed: false } },
 
   u('u-m4c-ta', 'Sneha Kulkarni', 'tenantadmin@mantra4change.org', 'Head of technology', M4C, 'tenant_admin', hoursAgo(4)),
   u('u-m4c-dev', 'Rahul Menon', 'developer@mantra4change.org', 'Full-stack developer', M4C, 'user', hoursAgo(6)),
@@ -269,6 +270,11 @@ export const seedProjects: Project[] = [
     id: 'p-sl-quiz', tenantId: SL, name: 'Quiz Generator', description: 'Drafts practice quizzes from textbook chapters for teachers to review.', type: 'pipeline', defaultRuntime: 'python', defaultRuntimeVersion: '3.12',
     repoUrl: 'https://github.com/shikshalokam/quiz-generator.git', ownerId: 'u-sl-dev', memberIds: ['u-sl-dev', 'u-sl-kiran'], memberAccess: { 'u-sl-dev': 'editor', 'u-sl-kiran': 'viewer' },
     status: 'active', limits: q(16, 64, 0, 200), capabilityIds: ['cap-langchain', 'llm-sarvam'], createdAt: at(9), updatedDaysAgo: 2,
+  }),
+  proj({
+    id: 'p-sl-mitra', tenantId: SL, name: 'Project Mitra', description: 'Helps programme teams plan, assign and track school improvement projects. Background jobs build reports and send reminders.', type: 'web', defaultRuntime: 'python', defaultRuntimeVersion: '3.12',
+    repoUrl: 'https://github.com/shikshalokam/project-mitra.git', ownerId: 'u-sl-dev', memberIds: ['u-sl-dev', 'u-sl-kiran'],
+    status: 'active', limits: q(32, 128, 0, 400), capabilityIds: [], createdAt: at(60), updatedDaysAgo: 2,
   }),
 
   proj({
@@ -416,7 +422,21 @@ export const seedCatalog: CatalogItem[] = [
 /** YYYY-MM-DD, `days` ago. */
 const dayAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString().slice(0, 10)
 
-const inst = (id: string, name: string, vcpu: number, ramGb: number, gpuType: GpuType | 'none', gpuCount: number, hourlyRate: number): InstanceType => ({ id, name, vcpu, ramGb, gpuType, gpuCount, hourlyRate })
+const inst = (
+  id: string,
+  name: string,
+  vcpu: number,
+  ramGb: number,
+  gpuType: GpuType | 'none',
+  gpuCount: number,
+  hourlyRate: number,
+  extra: Pick<InstanceType, 'family' | 'arch' | 'networkGbps'> = {},
+): InstanceType => ({ id, name, vcpu, ramGb, gpuType, gpuCount, hourlyRate, ...extra })
+
+const burst = (gbps: number, arch: 'x86' | 'arm' = 'x86') => ({ family: 'burstable' as const, arch, networkGbps: gbps })
+const general = (gbps: number, arch: 'x86' | 'arm' = 'x86') => ({ family: 'general' as const, arch, networkGbps: gbps })
+const computeOpt = (gbps: number) => ({ family: 'compute' as const, arch: 'x86' as const, networkGbps: gbps })
+const gpuFam = (gbps: number) => ({ family: 'gpu' as const, arch: 'x86' as const, networkGbps: gbps })
 
 const card = (
   version: number,
@@ -441,12 +461,22 @@ const card = (
 const region = (id: string, name: string, indiaResident: boolean, gpuTypes: GpuType[]): Region => ({ id, name, indiaResident, gpuTypes })
 
 const azureV1 = [
-  inst('azr-d8s', 'D8s v5', 8, 32, 'none', 0, 32),
-  inst('azr-nc8-t4', 'NC8as T4 v3', 8, 56, 'T4', 1, 64),
-  inst('azr-nv18-a10', 'NV18ads A10 v5', 18, 220, 'A10', 1, 132),
-  inst('azr-nc24-a100', 'NC24ads A100 v4', 24, 220, 'A100', 1, 315),
+  inst('azr-d8s', 'D8s v5', 8, 32, 'none', 0, 32, general(12.5)),
+  inst('azr-nc8-t4', 'NC8as T4 v3', 8, 56, 'T4', 1, 64, gpuFam(8)),
+  inst('azr-nv18-a10', 'NV18ads A10 v5', 18, 220, 'A10', 1, 132, gpuFam(10)),
+  inst('azr-nc24-a100', 'NC24ads A100 v4', 24, 220, 'A100', 1, 315, gpuFam(20)),
 ]
-const azureV2 = azureV1.map((i) => ({ ...i, hourlyRate: Math.round(i.hourlyRate * 1.06) }))
+/** General-purpose sizes for load-testing environments, published with the October card. */
+const azureGeneral = [
+  inst('azr-b2s', 'B2s', 2, 4, 'none', 0, 3.5, burst(1)),
+  inst('azr-b2ms', 'B2ms', 2, 8, 'none', 0, 7, burst(1)),
+  inst('azr-b4ms', 'B4ms', 4, 16, 'none', 0, 14, burst(1.5)),
+  inst('azr-d4s', 'D4s v5', 4, 16, 'none', 0, 16, general(12.5)),
+  inst('azr-d4ps', 'D4ps v5', 4, 16, 'none', 0, 13, general(12.5, 'arm')),
+  inst('azr-f4s', 'F4s v2', 4, 8, 'none', 0, 15, computeOpt(5)),
+  inst('azr-f8s', 'F8s v2', 8, 16, 'none', 0, 30, computeOpt(10)),
+]
+const azureV2 = [...azureV1.map((i) => ({ ...i, hourlyRate: Math.round(i.hourlyRate * 1.06) })), ...azureGeneral]
 
 export const seedInfraProviders: InfraProvider[] = [
   {
@@ -462,11 +492,22 @@ export const seedInfraProviders: InfraProvider[] = [
         200,
         'Published price list, Apr 2026 (ap-south-1, on-demand)',
         [
-          inst('aws-c6i-2xl', 'c6i.2xlarge', 8, 16, 'none', 0, 32),
-          inst('aws-g4dn-2xl', 'g4dn.2xlarge', 8, 32, 'T4', 1, 70),
-          inst('aws-g6-2xl', 'g6.2xlarge', 8, 32, 'L4', 1, 96),
-          inst('aws-g5-4xl', 'g5.4xlarge', 16, 64, 'A10', 1, 152),
-          inst('aws-p4d-1g', 'p4d A100 80 GB (1 GPU)', 12, 144, 'A100', 1, 360),
+          inst('aws-c6i-2xl', 'c6i.2xlarge', 8, 16, 'none', 0, 32, computeOpt(12.5)),
+          inst('aws-g4dn-2xl', 'g4dn.2xlarge', 8, 32, 'T4', 1, 70, gpuFam(25)),
+          inst('aws-g6-2xl', 'g6.2xlarge', 8, 32, 'L4', 1, 96, gpuFam(10)),
+          inst('aws-g5-4xl', 'g5.4xlarge', 16, 64, 'A10', 1, 152, gpuFam(25)),
+          inst('aws-p4d-1g', 'p4d A100 80 GB (1 GPU)', 12, 144, 'A100', 1, 360, gpuFam(50)),
+          inst('aws-t3-medium', 't3.medium', 2, 4, 'none', 0, 4, burst(5)),
+          inst('aws-t3-large', 't3.large', 2, 8, 'none', 0, 8, burst(5)),
+          inst('aws-t3-xl', 't3.xlarge', 4, 16, 'none', 0, 15, burst(5)),
+          inst('aws-t3-2xl', 't3.2xlarge', 8, 32, 'none', 0, 30, burst(5)),
+          inst('aws-t4g-large', 't4g.large', 2, 8, 'none', 0, 6, burst(5, 'arm')),
+          inst('aws-t4g-xl', 't4g.xlarge', 4, 16, 'none', 0, 11, burst(5, 'arm')),
+          inst('aws-t4g-2xl', 't4g.2xlarge', 8, 32, 'none', 0, 22, burst(5, 'arm')),
+          inst('aws-m6i-xl', 'm6i.xlarge', 4, 16, 'none', 0, 17, general(12.5)),
+          inst('aws-m6i-2xl', 'm6i.2xlarge', 8, 32, 'none', 0, 34, general(12.5)),
+          inst('aws-c6i-xl', 'c6i.xlarge', 4, 8, 'none', 0, 14, computeOpt(12.5)),
+          inst('aws-c6i-4xl', 'c6i.4xlarge', 16, 32, 'none', 0, 57, computeOpt(12.5)),
         ],
         { storage: 7, egress: 7.5, fee: 10, ngo: 10 },
       ),
@@ -505,10 +546,17 @@ export const seedInfraProviders: InfraProvider[] = [
         200,
         'Published price list, Apr 2026 (asia-south1, on-demand)',
         [
-          inst('gcp-n2-8', 'n2-standard-8', 8, 32, 'none', 0, 33),
-          inst('gcp-n1-t4', 'n1-standard-8 + T4', 8, 30, 'T4', 1, 62),
-          inst('gcp-g2-8', 'g2-standard-8', 8, 32, 'L4', 1, 90),
-          inst('gcp-a2-1g', 'a2-highgpu-1g', 12, 85, 'A100', 1, 322),
+          inst('gcp-n2-8', 'n2-standard-8', 8, 32, 'none', 0, 33, general(16)),
+          inst('gcp-n1-t4', 'n1-standard-8 + T4', 8, 30, 'T4', 1, 62, gpuFam(16)),
+          inst('gcp-g2-8', 'g2-standard-8', 8, 32, 'L4', 1, 90, gpuFam(16)),
+          inst('gcp-a2-1g', 'a2-highgpu-1g', 12, 85, 'A100', 1, 322, gpuFam(24)),
+          inst('gcp-e2-medium', 'e2-medium', 2, 4, 'none', 0, 3, burst(2)),
+          inst('gcp-e2-2', 'e2-standard-2', 2, 8, 'none', 0, 6, general(4)),
+          inst('gcp-e2-4', 'e2-standard-4', 4, 16, 'none', 0, 12, general(8)),
+          inst('gcp-e2-8', 'e2-standard-8', 8, 32, 'none', 0, 24, general(16)),
+          inst('gcp-n2-4', 'n2-standard-4', 4, 16, 'none', 0, 16, general(10)),
+          inst('gcp-c2-8', 'c2-standard-8', 8, 32, 'none', 0, 35, computeOpt(16)),
+          inst('gcp-t2a-4', 't2a-standard-4', 4, 16, 'none', 0, 13, general(10, 'arm')),
         ],
         { storage: 7, egress: 9.5, fee: 10, ngo: 10 },
       ),
@@ -703,6 +751,74 @@ const envSeeds: EnvSeed[] = [
     later: [ev('suspended', at(2, 16, 40), SUPER_ADMIN_ID, 'super_admin', 'Paused: teachers’ phone numbers were sent to a hosted model without a consent record. Add the consent step and we’ll resume it.')],
   },
   {
+    id: 'env-sl-loadtest', tenantId: SL, ownerId: 'u-sl-dev', status: 'active', createdDaysAgo: 5, creditsUsed: 2650,
+    spec: placeSpec(
+      {
+        ...baseSpec,
+        name: 'Education assistant scale test',
+        description: 'Checks how the education assistant API copes before the January rollout to 40 districts.',
+        projectIds: ['p-sl-edu'],
+        purpose: 'load-testing',
+        durationWeeks: 2,
+        storageGb: 60,
+        egressGbPerMonth: 40,
+        autoShutdownHours: 1,
+        compute: 'cpu',
+        gpuCount: 0,
+        dataClassification: 'internal',
+        justification: 'The January rollout reaches 40 districts; we expect about 100 teachers at once in the evening.',
+        loadTest: {
+          targetKind: 'api',
+          targetProjectId: 'p-sl-edu',
+          platform: 'kubernetes',
+          scaling: { minPods: 2, maxPods: 8, hpaCpuPct: 70, podVcpu: 1, podRamGb: 2, nodeAutoscaling: true, maxNodes: 4 },
+          network: { vpcCidr: '10.20.0.0/16', subnet: 'private', loadBalancer: 'application', publicEndpoint: true, allowedCidrs: '0.0.0.0/0' },
+          expectedPeakUsers: 100,
+          afterTesting: 'deprovision',
+          deprovisionAfterHours: 4,
+        },
+      },
+      'ip-aws',
+      'aws-mum',
+      'aws-t3-xl',
+      2,
+    ),
+  },
+  {
+    id: 'env-sl-mitra-lt', tenantId: SL, ownerId: 'u-sl-dev', status: 'active', createdDaysAgo: 2, creditsUsed: 1240,
+    spec: placeSpec(
+      {
+        ...baseSpec,
+        name: 'Project Mitra load test',
+        description: 'Runs the full Project Mitra stack (web, API, Celery workers, RDS) on Kubernetes to see how it holds up before the state-wide rollout.',
+        projectIds: ['p-sl-mitra'],
+        purpose: 'load-testing',
+        durationWeeks: 2,
+        storageGb: 100,
+        egressGbPerMonth: 200,
+        autoShutdownHours: 2,
+        compute: 'cpu',
+        gpuCount: 0,
+        dataClassification: 'internal',
+        justification: 'Block resource coordinators across the state start using Mitra next term; we expect about 500 people at once on review days.',
+        loadTest: {
+          targetKind: 'api',
+          targetProjectId: 'p-sl-mitra',
+          platform: 'kubernetes',
+          scaling: { minPods: 2, maxPods: 16, hpaCpuPct: 70, podVcpu: 1, podRamGb: 2, nodeAutoscaling: true, maxNodes: 6 },
+          network: { vpcCidr: '10.30.0.0/16', subnet: 'private', loadBalancer: 'application', publicEndpoint: true, allowedCidrs: '0.0.0.0/0' },
+          expectedPeakUsers: 500,
+          afterTesting: 'retain',
+          deprovisionAfterHours: 4,
+        },
+      },
+      'ip-aws',
+      'aws-mum',
+      'aws-m6i-xl',
+      3,
+    ),
+  },
+  {
     id: 'env-sl-asr-eval', tenantId: SL, ownerId: 'u-sl-meera', status: 'provisioning_failed', createdDaysAgo: 2, creditsUsed: 0,
     spec: spec({ name: 'Speech benchmark batch', description: 'Batch-score five hours of test audio across two providers.', projectIds: ['p-sl-speech'], purpose: 'evaluation', compute: 'a100', gpuCount: 2, storageGb: 300, asr: ['asr-whisper', 'asr-google'], languages: ['Hindi', 'Kannada'], asrHoursPerMonth: 60, justification: 'Need a baseline before the fine-tuning results come in.' }),
   },
@@ -733,6 +849,40 @@ const envSeeds: EnvSeed[] = [
   {
     id: 'env-m4c-ocr', tenantId: M4C, ownerId: 'u-m4c-ta', status: 'provisioning_failed', createdDaysAgo: 1, creditsUsed: 0,
     spec: spec({ name: 'Scanned forms OCR', description: 'Reads handwritten enrolment forms from 40 schools.', projectIds: ['p-m4c-docs'], compute: 'a10', storageGb: 200, llms: [{ id: 'llm-gpt', tokenBudget: 3 }], dataClassification: 'personal', containsPii: true, justification: 'Enrolment data entry takes field staff two weeks each term.' }),
+  },
+  {
+    id: 'env-m4c-loadtest', tenantId: M4C, ownerId: 'u-m4c-dev', status: 'active', createdDaysAgo: 4, creditsUsed: 1850,
+    spec: placeSpec(
+      {
+        ...baseSpec,
+        name: 'Document API load test',
+        description: 'Checks the document extraction API before block offices start uploading forms in bulk.',
+        projectIds: ['p-m4c-docs'],
+        purpose: 'load-testing',
+        durationWeeks: 2,
+        storageGb: 80,
+        egressGbPerMonth: 150,
+        autoShutdownHours: 2,
+        compute: 'cpu',
+        gpuCount: 0,
+        dataClassification: 'internal',
+        justification: 'Block offices start bulk uploads next month; we need to know how many at once the API can take.',
+        loadTest: {
+          targetKind: 'api',
+          targetProjectId: 'p-m4c-docs',
+          platform: 'docker',
+          scaling: { minPods: 1, maxPods: 1, hpaCpuPct: 70, podVcpu: 1, podRamGb: 2, nodeAutoscaling: false, maxNodes: 2 },
+          network: { vpcCidr: '10.42.0.0/16', subnet: 'private', loadBalancer: 'application', publicEndpoint: true, allowedCidrs: '0.0.0.0/0' },
+          expectedPeakUsers: 250,
+          afterTesting: 'retain',
+          deprovisionAfterHours: 4,
+        },
+      },
+      'ip-azure',
+      'azr-cin',
+      'azr-b4ms',
+      2,
+    ),
   },
   {
     id: 'env-m4c-pilot-v0', tenantId: M4C, ownerId: 'u-m4c-dev', status: 'terminated', createdDaysAgo: 75, creditsUsed: 3900,
@@ -771,7 +921,7 @@ const REGION_OVERRIDE: Record<string, string> = {
   'env-m4c-visits': 'azr-sin',
   'env-sl-lessonplan': 'aws-hyd',
 }
-for (const e of envSeeds) e.spec = placeForTenant(e.spec, e.tenantId, REGION_OVERRIDE[e.id])
+for (const e of envSeeds) if (e.spec.purpose !== 'load-testing') e.spec = placeForTenant(e.spec, e.tenantId, REGION_OVERRIDE[e.id])
 
 /** Version of the provider's rate card in force on a date. */
 export function rateCardVersionAt(providerId: string, iso: string, providers: InfraProvider[] = seedInfraProviders) {
@@ -979,7 +1129,65 @@ const m4cFeedbackApi = depCfg({
   dependencies: [],
 })
 
+const slEduK8s = depCfg({
+  ...slNodeApi,
+  processManager: 'kubernetes',
+  basePath: '/',
+  limits: { vcpu: 1, ramGb: 2 },
+})
+
+const m4cDocsDocker = depCfg({
+  ...m4cDocsApi,
+  processManager: 'compose',
+  limits: { vcpu: 2, ramGb: 4 },
+})
+
+/** Project Mitra: web, API and Celery workers on EKS, with RDS and ElastiCache alongside in the same VPC. */
+const mitraK8s = depCfg({
+  runtime: 'python',
+  runtimeVersion: '3.12',
+  source: { kind: 'git', repoUrl: 'https://github.com/shikshalokam/project-mitra.git', branch: 'main' },
+  installCmd: 'pip install -r requirements.txt',
+  buildCmd: 'python manage.py collectstatic --noinput',
+  startCmd: 'gunicorn mitra.wsgi:application --bind 0.0.0.0:8000 --workers 4',
+  processManager: 'kubernetes',
+  port: 8000,
+  basePath: '/',
+  env: [
+    { key: 'DJANGO_SETTINGS_MODULE', value: 'mitra.settings.loadtest' },
+    { key: 'DATABASE_HOST', value: 'mitra-lt.c7k2xq9.ap-south-1.rds.amazonaws.com' },
+    { key: 'DATABASE_NAME', value: 'mitra' },
+    { key: 'CELERY_BROKER_URL', value: 'redis://mitra-lt.x4fq1a.ng.0001.aps1.cache.amazonaws.com:6379/0' },
+  ],
+  preDeployCmd: 'python manage.py migrate --noinput',
+  healthPath: '/api/health',
+  limits: { vcpu: 1, ramGb: 2 },
+  dependencies: [],
+  components: [
+    { key: 'web', kind: 'frontend', name: 'Mitra web', hosting: 'environment', runtime: 'static', command: 'nginx -g "daemon off;"', port: 80, replicas: 2, maxReplicas: 2, limits: { vcpu: 0.5, ramGb: 1 }, ingressPath: '/' },
+    { key: 'api', kind: 'backend', name: 'Mitra API', hosting: 'environment', runtime: 'python', command: 'gunicorn mitra.wsgi:application --bind 0.0.0.0:8000 --workers 4', port: 8000, replicas: 2, maxReplicas: 16, scaleOn: 'CPU above 70%', limits: { vcpu: 1, ramGb: 2 }, ingressPath: '/api' },
+    { key: 'celery', kind: 'worker', name: 'Celery workers', hosting: 'environment', runtime: 'python', command: 'celery -A mitra worker -Q default,reports --concurrency 4', replicas: 2, maxReplicas: 6, scaleOn: 'queue length', limits: { vcpu: 1, ramGb: 2 }, concurrency: 4 },
+    { key: 'rds', kind: 'database', name: 'Mitra database', hosting: 'managed', service: 'Amazon RDS for PostgreSQL', engineVersion: '16', instanceClass: 'db.t4g.large', storageGb: 100, maxConnections: 400, multiAz: false },
+    { key: 'redis', kind: 'cache', name: 'Celery broker', hosting: 'managed', service: 'Amazon ElastiCache for Redis', engineVersion: '7', instanceClass: 'cache.t4g.small' },
+  ],
+})
+
 const deploySeeds: DeploySeed[] = [
+  {
+    id: 'dep-sl-mitra-lt', tenantId: SL, envId: 'env-sl-mitra-lt', projectId: 'p-sl-mitra', serviceName: 'project-mitra', status: 'running', config: mitraK8s, createdDaysAgo: 2,
+    usage: { cpuPct: 22, ramGb: 1.4 },
+    history: [version(1, mitraK8s, 2, 'u-sl-dev', '3e8c51d', 'running')],
+  },
+  {
+    id: 'dep-sl-loadtest-edu', tenantId: SL, envId: 'env-sl-loadtest', projectId: 'p-sl-edu', serviceName: 'reading-tutor-api', status: 'running', config: slEduK8s, createdDaysAgo: 5,
+    usage: { cpuPct: 18, ramGb: 1.1 },
+    history: [version(1, slEduK8s, 5, 'u-sl-dev', 'c41d9e8', 'running')],
+  },
+  {
+    id: 'dep-m4c-loadtest-docs', tenantId: M4C, envId: 'env-m4c-loadtest', projectId: 'p-m4c-docs', serviceName: 'document-intelligence', status: 'running', config: m4cDocsDocker, createdDaysAgo: 4,
+    usage: { cpuPct: 14, ramGb: 1.6 },
+    history: [version(1, m4cDocsDocker, 4, 'u-m4c-dev', '7f2a0b3', 'running')],
+  },
   {
     id: 'dep-sl-api', tenantId: SL, envId: ENV_SL_TUTOR, projectId: 'p-sl-edu', serviceName: 'reading-tutor-api', status: 'running', config: slNodeApi, createdDaysAgo: 30,
     usage: { cpuPct: 38, ramGb: 1.6 },
@@ -1795,6 +2003,7 @@ export interface SeedState {
   datasets: Dataset[]
   testConfigs: TestConfig[]
   qaRuns: QaRun[]
+  loadTestRuns: LoadTestRun[]
   capacity: Quota
   alertKeys: string[]
 }
@@ -1820,6 +2029,7 @@ export function createSeed(): SeedState {
     datasets: seedDatasets,
     testConfigs: seedTestConfigs,
     qaRuns: [] as QaRun[],
+    loadTestRuns: [] as LoadTestRun[],
     capacity: seedCapacity,
     alertKeys: [],
   })

@@ -13,7 +13,7 @@ import { EmptyState } from '@/components/shared/EmptyState'
 import { Field } from '@/components/ui/field'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { FunctionalTests } from '@/pages/user/testing/FunctionalTests'
-import { LoadTests } from '@/pages/user/testing/LoadTests'
+import { LoadTestWorkspace } from '@/components/loadtest/LoadTestWorkspace'
 import { ConfigSelect, useQaData } from './shared'
 
 const NONE = '__none__'
@@ -120,24 +120,13 @@ export default function EnvironmentTesting({ mode }: { mode: 'functional' | 'loa
               }}
             />
           ) : (
-            <LoadTests
+            <LoadTestWorkspace
               key={`${env.id}-${config?.id ?? 'none'}`}
               env={env}
-              initialConfig={spec?.load ? { vus: spec.load.vus, rampUpSec: spec.load.rampUpSec, durationMin: spec.load.durationMin } : undefined}
-              onFinished={(v, cfg) =>
-                save(
-                  recordQaRun({
-                    projectId: spec?.projectId ?? envProjectIds[0] ?? '',
-                    configId: config?.id ?? null,
-                    configVersion: config ? currentVersion(config) : null,
-                    kind: 'load',
-                    envId: env.id,
-                    title: `Load test on ${env.spec.name} at ${cfg.vus} virtual users`,
-                    passed: v.passed && (!spec?.load || v.peakRps >= spec.load.targetRps * 0.9),
-                    models: [],
-                    load: { vus: cfg.vus, rps: v.peakRps, p95: v.p95, errorPct: v.errorPct },
-                  }),
-                )
+              initialConfig={
+                spec?.load
+                  ? { type: 'soak', startUsers: 1, concurrentUsers: spec.load.vus, peakUsers: spec.load.vus, rampUpSec: spec.load.rampUpSec, steadySec: spec.load.durationMin * 60, peakSec: 0, rampDownSec: 60, targetRps: spec.load.targetRps }
+                  : undefined
               }
             />
           )}

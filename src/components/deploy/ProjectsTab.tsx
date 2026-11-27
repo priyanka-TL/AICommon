@@ -16,6 +16,7 @@ import { EmptyState } from '@/components/shared/EmptyState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { AddProjectDialog } from './AddProjectDialog'
 import { DeploymentSheet, type DeploymentTab } from './DeploymentSheet'
+import { componentsSummary } from './ServiceComponents'
 
 export function ProjectsTab({ env, openId, onOpen }: { env: Environment; openId: string | null; onOpen: (id: string | null) => void }) {
   const scope = useScope()!
@@ -51,6 +52,7 @@ export function ProjectsTab({ env, openId, onOpen }: { env: Environment; openId:
           <p className="truncate text-caption text-text-muted">
             {runtimeLabel(d.config.runtime, d.config.runtimeVersion)} · {d.serviceName}
           </p>
+          {!!d.config.components?.length && <p className="truncate text-caption text-text-secondary">{componentsSummary(d.config.components)}</p>}
         </div>
       ),
     },

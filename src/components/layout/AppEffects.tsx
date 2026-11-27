@@ -15,6 +15,8 @@ export function AppEffects() {
   // Runs left half-way by a reload have no timer any more; mark them failed once, on first load.
   useEffect(() => {
     useAppStore.getState().recoverDeployments()
+    // Load tests keep going after a reload: their progress comes from the clock.
+    useAppStore.getState().resumeLoadTests()
   }, [])
 
   useEffect(() => {

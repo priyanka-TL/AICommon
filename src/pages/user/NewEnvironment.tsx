@@ -6,7 +6,7 @@ import type { CatalogCategory, CatalogItem, EnvSpec, InfraProvider, Language, Pr
 import { useAppStore, useCurrentTenant, useCurrentUser } from '@/store/useAppStore'
 import { useTenantCatalog } from '@/store/selectors'
 import { activeHoursPerMonth, costBreakdown, providerBudget, rateCardAt } from '@/lib/cost'
-import { approvalFor, providersOfferedTo, ensurePlacement, equivalentSpec, indiaResidency, instancesFor, isSensitive, PROVIDER_TYPE_LABELS, providerGpuTypes, providersFor, recommendProvider, residencyProblem, applyPlacement } from '@/lib/providers'
+import { approvalFor, placeForLoadTest, providersOfferedTo, ensurePlacement, equivalentSpec, indiaResidency, instancesFor, isSensitive, PROVIDER_TYPE_LABELS, providerGpuTypes, providersFor, recommendProvider, residencyProblem, applyPlacement } from '@/lib/providers'
 import { useCostContext } from '@/store/selectors'
 import { allocationOf, checkQuota, quotaMessage, subQuota, tenantAllocated } from '@/lib/quota'
 import { addsInfrastructure } from '@/lib/spec'
@@ -28,7 +28,10 @@ import { Tag } from '@/components/shared/StatusBadge'
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter, DialogHeader } from '@/components/ui/dialog'
 import { ProviderRequestDialog } from '@/components/shared/ProviderRequestDialog'
 import { SelectableCard } from '@/components/shared/SelectableCard'
-import { SpecSummary } from '@/components/shared/SpecSummary'
+import { SpecSummary, type SpecSection } from '@/components/shared/SpecSummary'
+import { InfraDetailsCard } from '@/components/loadtest/InfraDetailsCard'
+import { LoadTestSetupStep, type SetupErrors } from '@/components/loadtest/LoadTestSetupStep'
+import { archOf, DEFAULT_LOAD_SETUP, FAMILY_LABELS, FAMILY_ORDER, familyOf, isLoadTestProvider, setupProblems } from '@/lib/cloud'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
@@ -36,19 +39,25 @@ import { Checkbox, RadioCardItem, RadioGroup, Slider } from '@/components/ui/con
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import NotFound from '@/pages/NotFound'
 
-const STEPS = [
-  { title: 'Purpose', hint: 'What it is for' },
-  { title: 'Provider & region', hint: 'Where it runs, compared' },
-  { title: 'Compute', hint: 'Instance, storage, shutdown' },
-  { title: 'Language models', hint: 'Models and budgets' },
-  { title: 'Speech recognition', hint: 'Providers and languages' },
-  { title: 'Capabilities', hint: 'Frameworks and tools' },
-  { title: 'Data', hint: 'Classification and PII' },
-  { title: 'Review', hint: 'Check and submit' },
-]
+type StepKey = SpecSection | 'review'
 
-/** Step indexes, so validation and "Edit" links don't depend on magic numbers. */
-export const STEP = { purpose: 0, provider: 1, compute: 2, llms: 3, asr: 4, caps: 5, data: 6, review: 7 } as const
+const STEP_META: Record<StepKey, { title: string; hint: string }> = {
+  purpose: { title: 'Purpose', hint: 'What it is for' },
+  provider: { title: 'Provider & region', hint: 'Where it runs, compared' },
+  compute: { title: 'Compute', hint: 'Instance, storage, shutdown' },
+  loadtest: { title: 'Load test setup', hint: 'Target, platform, network' },
+  llms: { title: 'Language models', hint: 'Models and budgets' },
+  asr: { title: 'Speech recognition', hint: 'Providers and languages' },
+  caps: { title: 'Capabilities', hint: 'Frameworks and tools' },
+  data: { title: 'Data', hint: 'Classification and PII' },
+  review: { title: 'Review', hint: 'Check and submit' },
+}
+
+/** Steps for a purpose: load-testing environments get a "Load test setup" step after Compute. */
+const wizardSteps = (purpose: EnvSpec['purpose']): StepKey[] =>
+  purpose === 'load-testing'
+    ? ['purpose', 'provider', 'compute', 'loadtest', 'llms', 'asr', 'caps', 'data', 'review']
+    : ['purpose', 'provider', 'compute', 'llms', 'asr', 'caps', 'data', 'review']
 
 const DURATIONS = [2, 4, 6, 8, 12, 16]
 
@@ -78,18 +87,21 @@ export const DEFAULT_SPEC: EnvSpec = {
   justification: '',
 }
 
-type Errors = Partial<Record<'name' | 'regionId' | 'dataClassification' | 'languages' | 'justification' | 'changes' | 'owner' | 'reason' | 'expiry', string>>
+type Errors = Partial<Record<'name' | 'regionId' | 'dataClassification' | 'languages' | 'justification' | 'changes' | 'owner' | 'reason' | 'expiry' | keyof SetupErrors, string>>
 
-function validate(spec: EnvSpec, step: number, providers: InfraProvider[]): Errors {
+function validate(spec: EnvSpec, step: StepKey, providers: InfraProvider[]): Errors {
   const e: Errors = {}
-  if (step === STEP.purpose && spec.name.trim().length < 3) e.name = 'Give the environment a name of at least 3 characters.'
-  if (step === STEP.provider && (!spec.providerId || !spec.regionId)) e.regionId = 'Choose a provider and a region.'
-  if (step === STEP.compute && !spec.instanceTypeId) e.regionId = 'Choose an instance type.'
+  if (step === 'purpose' && spec.name.trim().length < 3) e.name = 'Give the environment a name of at least 3 characters.'
+  if (step === 'provider' && (!spec.providerId || !spec.regionId)) e.regionId = 'Choose a provider and a region.'
+  if (step === 'provider' && spec.purpose === 'load-testing' && spec.providerId && !isLoadTestProvider(spec.providerId))
+    e.regionId = 'Load-testing environments run on Amazon Web Services, Microsoft Azure or Google Cloud. Choose one of those.'
+  if (step === 'compute' && !spec.instanceTypeId) e.regionId = 'Choose an instance type.'
   const residency = residencyProblem(spec, providers)
-  if (step === STEP.provider && residency) e.regionId = residency
-  if (step === STEP.data && residency) e.dataClassification = residency
-  if (step === STEP.asr && spec.asr.length > 0 && spec.languages.length === 0) e.languages = 'Choose at least one language for speech recognition.'
-  if (step === STEP.review && spec.justification.trim().length < 10) e.justification = 'Tell your reviewers in a sentence or two why your organisation needs this.'
+  if (step === 'provider' && residency) e.regionId = residency
+  if (step === 'loadtest') Object.assign(e, setupProblems(spec.loadTest ?? DEFAULT_LOAD_SETUP, spec.instanceCount, spec.projectIds))
+  if (step === 'data' && residency) e.dataClassification = residency
+  if (step === 'asr' && spec.asr.length > 0 && spec.languages.length === 0) e.languages = 'Choose at least one language for speech recognition.'
+  if (step === 'review' && spec.justification.trim().length < 10) e.justification = 'Tell your reviewers in a sentence or two why your organisation needs this.'
   return e
 }
 
@@ -119,7 +131,7 @@ function RadioCard({ value, title, description, extra, disabled, reason }: { val
   )
 }
 
-function StepPurpose({ spec, set, errors, projects, editing }: StepProps) {
+function StepPurpose({ spec, set, errors, projects, editing, providers, tenant }: StepProps) {
   const chosen = spec.projectIds.filter((id) => projects.some((p) => p.id === id))
   return (
     <div className="flex flex-col gap-6">
@@ -160,11 +172,39 @@ function StepPurpose({ spec, set, errors, projects, editing }: StepProps) {
       )}
       <div>
         <p className="mb-3 text-sm font-semibold text-text-primary">What is this environment for?</p>
-        <RadioGroup value={spec.purpose} onValueChange={(v) => set({ purpose: v as EnvSpec['purpose'] })} className="sm:grid-cols-2" aria-label="Purpose">
-          {PURPOSES.map((p) => (
-            <RadioCard key={p.value} value={p.value} title={p.label} description={p.description} />
-          ))}
+        <RadioGroup
+          value={spec.purpose}
+          onValueChange={(v) => {
+            const purpose = v as EnvSpec['purpose']
+            if (purpose === 'load-testing') {
+              const loadTest = spec.loadTest ?? { ...DEFAULT_LOAD_SETUP, targetProjectId: chosen.find((id) => projects.find((p) => p.id === id)?.defaultRuntime !== 'static') ?? '' }
+              const base: EnvSpec = { ...spec, purpose, loadTest }
+              set(editing ? base : placeForLoadTest(base, providers, tenant))
+            } else set({ purpose, loadTest: undefined })
+          }}
+          className="sm:grid-cols-2"
+          aria-label="Purpose"
+        >
+          {PURPOSES.map((p) => {
+            const blocked = p.value === 'load-testing' && editing && spec.purpose !== 'load-testing' && !isLoadTestProvider(spec.providerId)
+            return (
+              <RadioCard
+                key={p.value}
+                value={p.value}
+                title={p.label}
+                description={p.value === 'load-testing' ? 'Provision dedicated infrastructure, deploy your API or bot, and run soak, stress, spike and capacity tests.' : p.description}
+                disabled={blocked}
+                reason={blocked ? 'Load testing runs on AWS, Azure or Google Cloud. This environment’s provider is fixed, so request a new environment.' : undefined}
+              />
+            )
+          })}
         </RadioGroup>
+        {spec.purpose === 'load-testing' && (
+          <p className="mt-3 flex items-start gap-2 rounded-control bg-indigo-50 px-3 py-2.5 text-caption text-indigo-text" role="status">
+            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            Load-testing environments run on Amazon Web Services, Microsoft Azure or Google Cloud, with Kubernetes or Docker. After Compute, a Load test setup step asks what you are testing and how the network is set up.
+          </p>
+        )}
       </div>
       <Field label="Environment name" htmlFor="env-name" required error={errors.name} helper="Short and specific, so your team can recognise it.">
         <Input
@@ -286,13 +326,14 @@ function StepProvider({ spec, set, providers, tenant, errors, editing, role, pla
   const environments = useAppStore((s) => s.environments)
   const catalog = useAppStore((s) => s.catalog)
   const allProviderRequests = useAppStore((s) => s.providerRequests)
-  const allowed = providersFor(providers, tenant)
+  const forLoad = spec.purpose === 'load-testing'
+  const allowed = providersFor(providers, tenant).filter((p) => !forLoad || isLoadTestProvider(p.id))
   const provider = providers.find((p) => p.id === spec.providerId)
   const sensitive = isSensitive(spec)
   const approval = approvalFor(tenant, spec.providerId)
   const approvedRegions = (provider?.regions ?? []).filter((r) => !approval || approval.regionIds.includes(r.id))
   const superCreate = adminMode && role === 'super_admin'
-  const others = (superCreate ? providers.filter((p) => p.status === 'active') : providersOfferedTo(providers, tenant.id)).filter((p) => !approvalFor(tenant, p.id))
+  const others = (superCreate ? providers.filter((p) => p.status === 'active') : providersOfferedTo(providers, tenant.id)).filter((p) => !approvalFor(tenant, p.id) && (!forLoad || isLoadTestProvider(p.id)))
   const [enableFor, setEnableFor] = useState<string | null>(null)
   const [askFor, setAskFor] = useState<string | undefined>()
   const [askOpen, setAskOpen] = useState(false)
@@ -324,7 +365,7 @@ function StepProvider({ spec, set, providers, tenant, errors, editing, role, pla
   }
   const chooseProvider = (pid: string) => {
     const p = providers.find((x) => x.id === pid)
-    const eq = p && equivalentSpec(spec, p, tenant)
+    const eq = p && (forLoad ? { spec: placeForLoadTest({ ...spec, providerId: p.id, regionId: '', instanceTypeId: '' }, providers, tenant) } : equivalentSpec(spec, p, tenant))
     if (eq && p) apply(eq.spec, p.name)
     setRecommendation(null)
   }
@@ -416,8 +457,10 @@ function StepProvider({ spec, set, providers, tenant, errors, editing, role, pla
         <div className="flex gap-3 rounded-card border border-border bg-bg-subtle p-4 text-sm text-text-secondary" role="alert">
           <ShieldAlert className="mt-0.5 size-5 shrink-0 text-text-muted" aria-hidden />
           <p>
-            No infrastructure providers are approved for {tenant.name} yet, so an environment can’t be {adminMode ? 'created' : 'requested'}.
-            {adminMode && role === 'super_admin' ? ' Enable one below.' : ''}
+            {forLoad
+              ? `None of the clouds that run load-testing environments (Amazon Web Services, Microsoft Azure, Google Cloud) is approved for ${tenant.name} yet. ${role === 'user' ? 'Ask your admin to enable one below.' : 'Request access below.'}`
+              : `No infrastructure providers are approved for ${tenant.name} yet, so an environment can’t be ${adminMode ? 'created' : 'requested'}.`}
+            {!forLoad && adminMode && role === 'super_admin' ? ' Enable one below.' : ''}
           </p>
         </div>
       ) : (
@@ -434,6 +477,7 @@ function StepProvider({ spec, set, providers, tenant, errors, editing, role, pla
                 </Button>
               </div>
             </div>
+            {forLoad && <p className="mb-3 text-caption text-text-secondary">Only Amazon Web Services, Microsoft Azure and Google Cloud are offered for load testing.</p>}
             {recommendation && (
               <p className="mb-3 flex items-start gap-2 rounded-control bg-indigo-50 px-3 py-2 text-caption font-semibold text-indigo-text" role="status" aria-label="Recommendation">
                 <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden /> {recommendation}
@@ -563,10 +607,14 @@ function StepProvider({ spec, set, providers, tenant, errors, editing, role, pla
 }
 
 function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPlacementNote, editing }: StepProps) {
+  const forLoad = spec.purpose === 'load-testing'
+  const unit = forLoad && spec.loadTest?.platform === 'kubernetes' ? 'node' : 'instance'
   const hours = activeHoursPerMonth(spec.autoShutdownHours)
   const provider = providers.find((p) => p.id === spec.providerId)
   const region = provider?.regions.find((r) => r.id === spec.regionId)
-  const instances = instancesFor(provider, region)
+  const all = instancesFor(provider, region)
+  // Load testing: CPU instances grouped by family; GPUs only for bots with self-hosted models.
+  const instances = forLoad ? [...all].sort((a, b) => FAMILY_ORDER.indexOf(familyOf(a)) - FAMILY_ORDER.indexOf(familyOf(b)) || a.hourlyRate - b.hourlyRate) : all
   const card = rateCardAt(provider)
   void tenant
   const choose = (instanceId: string, count = spec.instanceCount) => {
@@ -582,7 +630,7 @@ function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPla
           <span className="font-semibold">{provider?.name}</span> · {region?.name} {card && <span className="text-text-secondary">· rate card v{card.version}</span>}
         </span>
         {!editing && (
-          <button type="button" className="link text-sm" onClick={() => goTo(STEP.provider)}>
+          <button type="button" className="link text-sm" onClick={() => goTo('provider')}>
             Change provider or region
           </button>
         )}
@@ -597,7 +645,7 @@ function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPla
               key={i.id}
               value={i.id}
               title={i.name}
-              description={`${i.vcpu} vCPU · ${i.ramGb} GB RAM${i.gpuType === 'none' ? ' · no GPU' : ` · ${i.gpuCount}× NVIDIA ${i.gpuType}`}`}
+              description={`${i.vcpu} vCPU · ${i.ramGb} GB RAM${i.gpuType === 'none' ? ' · no GPU' : ` · ${i.gpuCount}× NVIDIA ${i.gpuType}`}${forLoad ? ` · ${FAMILY_LABELS[familyOf(i)]} · ${archOf(i) === 'arm' ? 'Arm' : 'x86'}${i.networkGbps ? ` · up to ${i.networkGbps} Gbps` : ''}` : ''}`}
               extra={<span className="tabular mt-2 text-caption font-semibold text-text-primary">{formatInt(i.hourlyRate)} credits per active hour (₹{formatInt(i.hourlyRate)})</span>}
             />
           ))}
@@ -609,15 +657,20 @@ function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPla
         )}
       </div>
 
-      <Field label="Number of instances" htmlFor="instance-count" helper="Each instance comes with the vCPU, RAM and GPUs listed above.">
+      <Field
+        label={forLoad ? (unit === 'node' ? 'Number of nodes' : 'Number of instances') : 'Number of instances'}
+        htmlFor="instance-count"
+        helper={forLoad ? (unit === 'node' ? 'Kubernetes worker nodes the cluster starts with. Set node autoscaling on the next step.' : 'Instances behind the load balancer, each running your Docker containers.') : 'Each instance comes with the vCPU, RAM and GPUs listed above.'}
+      >
         <Select value={String(spec.instanceCount)} onValueChange={(v) => choose(spec.instanceTypeId, Number(v))}>
           <SelectTrigger id="instance-count" className="sm:max-w-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {[1, 2, 3, 4].map((n) => (
+            {(forLoad ? [1, 2, 3, 4, 5, 6, 8, 10] : [1, 2, 3, 4]).map((n) => (
               <SelectItem key={n} value={String(n)}>
-                {n} instance{n > 1 ? 's' : ''}
+                {n} {unit}
+                {n > 1 ? 's' : ''}
               </SelectItem>
             ))}
           </SelectContent>
@@ -874,7 +927,8 @@ function StepData({ spec, set, errors }: StepProps) {
   )
 }
 
-function StepReview({ spec, set, catalog, projects, errors, goTo, editing, quotaNote, role, adminMode, adminExtras }: StepProps & { goTo: (s: number) => void; editing: boolean; quotaNote: string | null; adminExtras?: React.ReactNode }) {
+function StepReview({ spec, set, catalog, projects, errors, goTo, editing, quotaNote, role, adminMode, adminExtras, tenant }: StepProps & { editing: boolean; quotaNote: string | null; adminExtras?: React.ReactNode }) {
+  const infra = spec.loadTest ? <InfraDetailsCard spec={spec} tenantId={tenant.id} title="Infrastructure to be provisioned" /> : null
   if (adminMode) {
     return (
       <div className="flex flex-col gap-6">
@@ -882,6 +936,7 @@ function StepReview({ spec, set, catalog, projects, errors, goTo, editing, quota
           <p className="mb-4 font-heading text-h3 text-text-primary">{spec.name || 'Untitled environment'}</p>
           <SpecSummary spec={spec} catalog={catalog} projects={projects} onEdit={goTo} />
         </div>
+        {infra}
         {adminExtras}
       </div>
     )
@@ -892,6 +947,7 @@ function StepReview({ spec, set, catalog, projects, errors, goTo, editing, quota
         <p className="mb-4 font-heading text-h3 text-text-primary">{spec.name || 'Untitled environment'}</p>
         <SpecSummary spec={spec} catalog={catalog} projects={projects} onEdit={goTo} />
       </div>
+      {infra}
       <Field
         label="Why does your organisation need this?"
         htmlFor="justification"
@@ -943,7 +999,7 @@ interface StepProps {
   errors: Errors
   providers: InfraProvider[]
   editing: boolean
-  goTo: (step: number) => void
+  goTo: (step: StepKey) => void
   /** What changed in the compute choice after switching provider or region. */
   placementNote: string | null
   setPlacementNote: (n: string | null) => void
@@ -1294,7 +1350,12 @@ export default function NewEnvironment({ admin = false }: { admin?: boolean }) {
   const [overrideReason, setOverrideReason] = useState('')
   const [overrideError, setOverrideError] = useState<string | null>(null)
   const offset = admin ? 1 : 0
-  const steps = admin ? [{ title: 'Tenant & ownership', hint: 'Who it is for' }, ...STEPS.slice(0, -1), { title: 'Review', hint: 'Check and create' }] : STEPS
+  const keys = wizardSteps(spec.purpose)
+  const steps = admin
+    ? [{ title: 'Tenant & ownership', hint: 'Who it is for' }, ...keys.slice(0, -1).map((k) => STEP_META[k]), { title: 'Review', hint: 'Check and create' }]
+    : keys.map((k) => STEP_META[k])
+  /** Step key at an absolute index; null for the admin ownership step. */
+  const keyAt = (abs: number): StepKey | null => (admin && abs === 0 ? null : (keys[abs - offset] ?? null))
   const [step, setStep] = useState(0)
   const [maxStep, setMaxStep] = useState(mode === 'new' || mode === 'admin' ? 0 : steps.length - 1)
   const [errors, setErrors] = useState<Errors>({})
@@ -1347,6 +1408,7 @@ export default function NewEnvironment({ admin = false }: { admin?: boolean }) {
     setErrors((e) => {
       const next = { ...e }
       for (const k of Object.keys(patch)) delete next[k as keyof Errors]
+      if ('loadTest' in patch || 'projectIds' in patch || 'instanceCount' in patch) for (const k of ['target', 'pods', 'nodes', 'cidr', 'allowed', 'peak'] as const) delete next[k]
       if ('asr' in patch || 'languages' in patch) delete next.languages
       delete next.changes
       return next
@@ -1381,7 +1443,9 @@ export default function NewEnvironment({ admin = false }: { admin?: boolean }) {
       if (ownership.reason.trim().length < 10) e.reason = 'Give a reason for creating this, in a sentence or two.'
       return e
     }
-    const e = validate(spec, abs - offset, infraProviders)
+    const key = keyAt(abs)
+    if (!key) return {}
+    const e = validate(spec, key, infraProviders)
     if (admin) delete e.justification
     return e
   }
@@ -1523,12 +1587,12 @@ export default function NewEnvironment({ admin = false }: { admin?: boolean }) {
     errors,
     providers: infraProviders,
     editing,
-    goTo: (s) => goTo(s + offset),
+    goTo: (k) => goTo(Math.max(0, keys.indexOf(k)) + offset),
     placementNote,
     setPlacementNote,
     adminMode: admin,
   }
-  const rel = step - offset
+  const key = keyAt(step)
   const last = step === steps.length - 1
   const taBlocked = admin && adminCheck.over && user.role === 'tenant_admin'
 
@@ -1637,14 +1701,15 @@ export default function NewEnvironment({ admin = false }: { admin?: boolean }) {
             {admin && step === 0 && (
               <StepOwnership role={user.role} tenant={tenant} tenants={realTenants} onTenant={changeTenant} people={people} value={ownership} onChange={setOwnershipPatch} errors={errors} />
             )}
-            {rel === STEP.purpose && <StepPurpose {...props} />}
-            {rel === STEP.provider && <StepProvider {...props} />}
-            {rel === STEP.compute && <StepCompute {...props} />}
-            {rel === STEP.llms && <StepLlms {...props} />}
-            {rel === STEP.asr && <StepAsr {...props} />}
-            {rel === STEP.caps && <StepCapabilities {...props} />}
-            {rel === STEP.data && <StepData {...props} />}
-            {rel === STEP.review && (
+            {key === 'purpose' && <StepPurpose {...props} />}
+            {key === 'provider' && <StepProvider {...props} />}
+            {key === 'compute' && <StepCompute {...props} />}
+            {key === 'loadtest' && <LoadTestSetupStep spec={spec} set={set} projects={projects} providers={infraProviders} errors={errors} />}
+            {key === 'llms' && <StepLlms {...props} />}
+            {key === 'asr' && <StepAsr {...props} />}
+            {key === 'caps' && <StepCapabilities {...props} />}
+            {key === 'data' && <StepData {...props} />}
+            {key === 'review' && (
               <StepReview
                 {...props}
                 editing={editing}

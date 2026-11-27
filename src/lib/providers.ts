@@ -1,5 +1,6 @@
 import type { ProviderApproval, ProviderWorkload, AccessMode, AiService, CatalogItem, ComputeTier, EnvSpec, GpuType, InfraProvider, InfraProviderType, InstanceType, Region } from '@/data/types'
 import { latestRateCard, rateCardAt } from './cost'
+import { archOf, familyOf, isLoadTestProvider } from './cloud'
 
 export const PROVIDER_TYPE_LABELS: Record<InfraProviderType, string> = {
   public_cloud: 'Public cloud',
@@ -191,10 +192,11 @@ export function recommendProvider(
   remaining: (providerId: string) => number,
 ): Recommendation | { reason: string } {
   const sensitive = isSensitive(spec)
-  const wantsGpu = spec.instance.gpuType !== 'none' || spec.purpose === 'load-testing' || spec.purpose === 'pilot'
+  const wantsGpu = spec.instance.gpuType !== 'none' || spec.purpose === 'pilot'
   const want: GpuType | 'none' = spec.instance.gpuType !== 'none' ? spec.instance.gpuType : wantsGpu ? 'T4' : 'none'
   const target: EnvSpec = want === spec.instance.gpuType ? spec : { ...spec, instance: { ...spec.instance, gpuType: want }, instanceTypeId: '' }
   const candidates = providersFor(providers, tenant)
+    .filter((p) => spec.purpose !== 'load-testing' || isLoadTestProvider(p.id))
     .map((p) => {
       const eq = equivalentSpec(target, p, tenant)
       return eq && (eq.sameGpu || want === 'none') ? { p, eq, total: cost(eq.spec) } : null
@@ -212,3 +214,24 @@ export function recommendProvider(
 }
 
 export const providerGpuTypes = (p: InfraProvider) => GPU_TYPES.filter((g) => p.regions.some((r) => r.gpuTypes.includes(g)))
+
+/**
+ * Places a load-testing spec on an approved public cloud with a general-purpose CPU instance
+ * (about 4 vCPU, x86, not compute-optimised), keeping the current provider and region where they still work.
+ */
+export function placeForLoadTest(spec: EnvSpec, providers: InfraProvider[], tenant: TenantRef): EnvSpec {
+  const allowed = providersFor(providers, tenant).filter((p) => isLoadTestProvider(p.id))
+  const provider = allowed.find((p) => p.id === spec.providerId) ?? allowed[0]
+  if (!provider) return spec
+  const regions = regionsFor(provider, isSensitive(spec), approvalFor(tenant, provider.id))
+  const region = regions.find((r) => r.id === spec.regionId) ?? regions[0]
+  if (!region) return spec
+  const cpu = instancesFor(provider, region).filter((i) => i.gpuType === 'none')
+  const current = cpu.find((i) => i.id === spec.instanceTypeId)
+  const pick =
+    current ??
+    [...cpu].filter((i) => i.vcpu >= 4 && archOf(i) === 'x86' && familyOf(i) !== 'compute').sort((a, b) => a.hourlyRate - b.hourlyRate)[0] ??
+    cpu[0]
+  if (!pick) return spec
+  return applyPlacement(spec, provider.id, region.id, pick, Math.max(2, spec.instanceCount))
+}

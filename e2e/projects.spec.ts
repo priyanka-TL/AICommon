@@ -76,7 +76,7 @@ test('2: a user creates a project, adds capabilities, edits it and the change is
   await reset(page)
   await signIn(page, 'ShikshaLokam · User')
   await page.goto('/app')
-  await expect(page.getByTestId('projects-tile')).toHaveAttribute('aria-label', 'Projects: 3, 2 deployed, 1 not deployed')
+  await expect(page.getByTestId('projects-tile')).toHaveAttribute('aria-label', 'Projects: 4, 3 deployed, 1 not deployed')
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Projects' }).click()
   await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible()
   await page.getByRole('button', { name: 'Create project' }).first().click()
