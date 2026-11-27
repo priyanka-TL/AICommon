@@ -40,8 +40,20 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { StatusBadge, Tag } from '@/components/shared/StatusBadge'
 import { CodeBlock } from '@/components/shared/CodeBlock'
 import { CopyButton } from '@/components/shared/CopyButton'
+import { K8sLogViewer } from '@/components/k8s/K8sLogViewer'
+import { useK8sTopology } from '@/components/k8s/K8sMonitoring'
+import { podsAt } from '@/lib/k8s'
 
-type Tab = 'config' | 'review' | 'runs' | 'history'
+/** Kubernetes logs for one deployment, filtered to its namespace. */
+function DeploymentLogs({ dep, env }: { dep: Deployment; env: Environment }) {
+  const topo = useK8sTopology(env)
+  const run = useAppStore((s) => s.loadTestRuns.find((r) => r.envId === env.id && r.status === 'running')) ?? null
+  const pods = useMemo(() => podsAt(topo, run), [topo, run])
+  const ns = topo.workloads.find((w) => w.projectId === dep.projectId)?.namespace
+  return <K8sLogViewer topo={topo} pods={pods} run={run} running={env.status === 'active' && dep.status === 'running'} defaultNamespace={ns} title="Deployment logs" heightClass="h-80" idPrefix="dep-logs" />
+}
+
+type Tab = 'config' | 'review' | 'runs' | 'history' | 'logs'
 
 /** `initialTab`: open straight on the review (Deploy pressed elsewhere) or another tab. */
 export function DeploymentSheet({ depId, env, onOpenChange, initialTab }: { depId: string | null; env: Environment; onOpenChange: (open: boolean) => void; initialTab?: Tab }) {
@@ -232,6 +244,7 @@ function SheetBody({ dep, env, initialTab }: { dep: Deployment; env: Environment
             <TabsTrigger value="review">Review &amp; steps</TabsTrigger>
             <TabsTrigger value="runs">Runs</TabsTrigger>
             <TabsTrigger value="history">History</TabsTrigger>
+            {dep.config.processManager === 'kubernetes' && dep.status !== 'not_deployed' && <TabsTrigger value="logs">Logs</TabsTrigger>}
           </TabsList>
 
           <TabsContent value="config" className="pt-5">
@@ -303,6 +316,12 @@ function SheetBody({ dep, env, initialTab }: { dep: Deployment; env: Environment
           <TabsContent value="history" className="pt-5">
             <History dep={dep} canRollback={canOperate && envActive && dep.status !== 'deploying'} onRollback={(version) => openReview({ kind: 'rollback', version })} />
           </TabsContent>
+
+          {dep.config.processManager === 'kubernetes' && (
+            <TabsContent value="logs" className="pt-5">
+              {tab === 'logs' && <DeploymentLogs dep={dep} env={env} />}
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </>

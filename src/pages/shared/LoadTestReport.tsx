@@ -15,6 +15,7 @@ import { LiveRun } from '@/components/loadtest/LoadTestWorkspace'
 import { InfraActivity, RunCharts, RunKpis } from '@/components/loadtest/RunCharts'
 import { componentDetail } from '@/components/deploy/ServiceComponents'
 import { downloadRunCsv, downloadRunReport } from '@/components/loadtest/report'
+import { RunErrors } from '@/components/k8s/RunErrors'
 import NotFound from '@/pages/NotFound'
 
 /** Who can open a run: the Super Admin, anyone who can view load tests on its environment, and whoever ran it. */
@@ -196,6 +197,7 @@ export default function LoadTestReport() {
 
           <RunCharts run={run} />
           <InfraActivity run={run} />
+          {k8s && env && run.points.length > 0 && <RunErrors env={env} run={run} />}
         </div>
       )}
     </>

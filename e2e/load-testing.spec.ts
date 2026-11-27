@@ -55,8 +55,9 @@ test('a load-testing environment is requested with its setup, forwarded, approve
   await expect(providers.getByRole('radio', { name: /E2E Networks/ })).toHaveCount(0)
 
   await next(page)
-  await expect(page.getByRole('radiogroup', { name: 'Instance type' }).getByRole('radio', { name: /t3\.xlarge/ })).toBeChecked()
+  await expect(page.getByRole('combobox', { name: 'Instance type' })).toContainText('t3.xlarge')
   await expect(page.getByText('Number of nodes')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Selected configuration' })).toContainText('2 × t3.xlarge')
 
   await next(page)
   await expect(page.getByRole('heading', { name: 'Load test setup', level: 2 })).toBeVisible()
@@ -87,6 +88,78 @@ test('a load-testing environment is requested with its setup, forwarded, approve
   await expect(currentStep(page)).toContainText('Active', { timeout: 15_000 })
 })
 
+test('the instance type dropdown shows specs, prices by region and a live configuration summary', async ({ page }) => {
+  await signIn(page, 'ShikshaLokam · User', true)
+  await go(page, '/app/environments/new')
+  await page.getByRole('checkbox', { name: 'Host AI Education Assistant' }).click()
+  await page.getByRole('radiogroup', { name: 'Purpose' }).getByRole('radio', { name: /Load testing/ }).click()
+  await page.getByLabel('Environment name').fill('Sizing check')
+  await next(page)
+  await next(page)
+
+  const picker = page.getByRole('combobox', { name: 'Instance type' })
+  await picker.click()
+  const list = page.getByRole('listbox')
+  await expect(list.getByRole('option', { name: /m5\.xlarge/ })).toContainText('4 vCPU · 16 GB RAM · EBS only · up to 10 Gbps · ₹17/hr')
+  await expect(list.getByRole('option', { name: /t4g\.xlarge/ })).toBeVisible()
+  await expect(list.getByRole('option', { name: /m5d\.xlarge/ })).toContainText('NVMe')
+  await list.getByRole('option', { name: /m5\.2xlarge/ }).click()
+  await page.getByRole('combobox', { name: 'Number of nodes' }).click()
+  await page.getByRole('option', { name: '3 nodes' }).click()
+  const summary = page.getByRole('region', { name: 'Selected configuration' })
+  await expect(summary).toContainText('3 × m5.2xlarge')
+  await expect(summary).toContainText('24 in total')
+  await expect(summary).toContainText('₹102 an hour for 3 nodes')
+
+  // Hyderabad: no Graviton burstables, prices 4% higher.
+  await page.getByRole('button', { name: 'Change provider or region' }).click()
+  await page.getByRole('radiogroup', { name: 'Region' }).getByRole('radio', { name: /Hyderabad/ }).click()
+  await next(page)
+  await expect(summary).toContainText('ap-south-2')
+  await picker.click()
+  await expect(page.getByRole('listbox').getByRole('option', { name: /t4g/ })).toHaveCount(0)
+  await expect(page.getByRole('listbox').getByRole('option', { name: /m5\.xlarge/ })).toContainText('₹17.5/hr')
+  await page.keyboard.press('Escape')
+})
+
+test('Kubernetes logs and pods can be filtered by namespace, pod and level', async ({ page }) => {
+  await signIn(page, 'ShikshaLokam · User', true)
+  await go(page, '/app/environments/env-sl-mitra-lt?tab=logs')
+  const pods = page.getByRole('region', { name: 'Pods' })
+  await expect(pods).toContainText('-web-')
+  await expect(pods).toContainText('-api-')
+  await expect(pods).toContainText('-celery-')
+  await expect(pods).toContainText('coredns')
+
+  const logs = page.getByRole('region', { name: 'Kubernetes logs' })
+  const box = logs.getByRole('log')
+  await expect(box.locator('[data-level]').first()).toBeVisible()
+  await logs.getByRole('combobox', { name: 'Namespace' }).click()
+  await page.getByRole('option', { name: 'kube-system' }).click()
+  await logs.getByRole('button', { name: 'Last 1h' }).click()
+  await expect(box).not.toContainText('-api-')
+
+  await logs.getByRole('button', { name: 'Clear filters' }).click()
+  await logs.getByRole('button', { name: 'Errors and exceptions only' }).click()
+  await expect(box.locator('[data-level]').first()).toBeVisible()
+  await expect(box.locator('[data-level="INFO"], [data-level="WARN"]')).toHaveCount(0)
+
+  await pods.getByRole('row').filter({ hasText: '-api-' }).first().click()
+  await expect(dialog(page).getByRole('region', { name: 'Pod logs' })).toBeVisible()
+  await expect(dialog(page)).toContainText('Containers')
+})
+
+test('a finished Kubernetes load test lists the errors and exceptions its pods logged', async ({ page }) => {
+  await signIn(page, 'ShikshaLokam · User', true)
+  await go(page, '/app/load-tests/lt-seed-mitra-stress')
+  const errors = page.getByRole('region', { name: 'Errors during this run' })
+  await expect(errors).toBeVisible()
+  const group = errors.getByRole('button', { expanded: false }).filter({ hasText: /TimeoutError|OperationalError|MemoryError|SoftTimeLimitExceeded|ECONNRESET/ }).first()
+  await expect(group).toContainText('×')
+  await group.click()
+  await expect(errors.locator('pre').first()).toBeVisible()
+})
+
 test('a stress test runs live, survives a reload and ends with a health assessment', async ({ page }) => {
   await signIn(page, 'ShikshaLokam · User', true)
   await go(page, '/app/environments/env-sl-loadtest?tab=load')
@@ -101,6 +174,9 @@ test('a stress test runs live, survives a reload and ends with a health assessme
 
   await page.reload()
   await expect(page.getByRole('region', { name: 'Live load test' })).toBeVisible()
+  const liveLogs = page.getByRole('region', { name: 'Live Kubernetes logs' })
+  await expect(liveLogs.getByRole('log').locator('[data-level]').first()).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Live Kubernetes logs and pods' }).getByRole('region', { name: 'Pods' })).toContainText('Running')
   await expect(page.getByRole('region', { name: 'Infrastructure health assessment' })).toBeVisible({ timeout: 40_000 })
   await expect(page.getByRole('region', { name: 'Infrastructure health assessment' })).toContainText('Insufficient')
   await noDemoText(page)

@@ -92,7 +92,13 @@ export function InfraDetailsCard({
           ],
         ] as [string, React.ReactNode][])
       : []),
-    ['Storage', `${formatInt(spec.storageGb)} GB ${names.disk}`],
+    [
+      'Storage',
+      <>
+        {formatInt(spec.storageGb)} GB {names.disk}
+        {it?.storage && <span className="block text-caption text-text-muted">Instance storage: {it.storage}{it.ebsGbps ? ` · up to ${formatNumber(it.ebsGbps, 2)} Gbps to disks` : ''}</span>}
+      </>,
+    ],
     [
       'Network',
       <>
@@ -102,7 +108,7 @@ export function InfraDetailsCard({
         </span>
       </>,
     ],
-    ['Estimated cost', `₹${formatNumber(hourly, 1)} an hour running · ${formatInt(est.total)} credits a month`],
+    ['Estimated cost', `₹${formatNumber(hourly, 1)} an hour running (₹${formatNumber(it?.hourlyRate ?? 0, 1)} per ${k8s ? 'node' : 'instance'}${region?.priceFactor && region.priceFactor !== 1 ? `, ${region.name} rate` : ''}) · ${formatInt(est.total)} credits a month`],
     ['Sized for', `about ${formatInt(usersSupported(infra, setup.targetKind))} users at once (${setup.targetKind === 'bot' ? 'bot conversations' : 'API requests'})`],
   ]
 

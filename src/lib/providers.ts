@@ -1,5 +1,5 @@
 import type { ProviderApproval, ProviderWorkload, AccessMode, AiService, CatalogItem, ComputeTier, EnvSpec, GpuType, InfraProvider, InfraProviderType, InstanceType, Region } from '@/data/types'
-import { latestRateCard, rateCardAt } from './cost'
+import { latestRateCard, rateCardAt, regionalInstance } from './cost'
 import { archOf, familyOf, isLoadTestProvider } from './cloud'
 
 export const PROVIDER_TYPE_LABELS: Record<InfraProviderType, string> = {
@@ -66,11 +66,13 @@ export const WORKLOAD_LABELS: Record<ProviderWorkload, string> = {
   pilot: 'Pilot',
 }
 
-/** Instance types on the current rate card that the region can run. */
+/** Instance types on the current rate card that the region offers, priced for the region. */
 export function instancesFor(p: InfraProvider | undefined, region: Region | undefined): InstanceType[] {
   const card = rateCardAt(p)
   if (!card || !region) return []
-  return card.instanceTypes.filter((i) => i.gpuType === 'none' || region.gpuTypes.includes(i.gpuType))
+  return card.instanceTypes
+    .filter((i) => (i.gpuType === 'none' || region.gpuTypes.includes(i.gpuType)) && (!region.instanceTypeIds || region.instanceTypeIds.includes(i.id)))
+    .map((i) => regionalInstance(i, region))
 }
 
 export function indiaResidency(p: InfraProvider): 'Yes' | 'Partial' | 'No' {

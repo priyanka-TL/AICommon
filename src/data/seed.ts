@@ -41,7 +41,7 @@ import type {
 import { SEEDED_BUILD_ERROR, STEP_ORDER } from '@/lib/deploy'
 
 /** Bump to discard everyone's saved state and load this seed. */
-export const SEED_VERSION = 'v10'
+export const SEED_VERSION = 'v11'
 
 export const DEFAULT_TENANT_ID = 't-default'
 export const SUPER_ADMIN_ID = 'u-super'
@@ -430,12 +430,12 @@ const inst = (
   gpuType: GpuType | 'none',
   gpuCount: number,
   hourlyRate: number,
-  extra: Pick<InstanceType, 'family' | 'arch' | 'networkGbps'> = {},
+  extra: Pick<InstanceType, 'family' | 'arch' | 'networkGbps' | 'storage' | 'ebsGbps'> = {},
 ): InstanceType => ({ id, name, vcpu, ramGb, gpuType, gpuCount, hourlyRate, ...extra })
 
-const burst = (gbps: number, arch: 'x86' | 'arm' = 'x86') => ({ family: 'burstable' as const, arch, networkGbps: gbps })
-const general = (gbps: number, arch: 'x86' | 'arm' = 'x86') => ({ family: 'general' as const, arch, networkGbps: gbps })
-const computeOpt = (gbps: number) => ({ family: 'compute' as const, arch: 'x86' as const, networkGbps: gbps })
+const burst = (gbps: number, arch: 'x86' | 'arm' = 'x86', ebsGbps?: number) => ({ family: 'burstable' as const, arch, networkGbps: gbps, ...(ebsGbps ? { storage: 'EBS only', ebsGbps } : {}) })
+const general = (gbps: number, arch: 'x86' | 'arm' = 'x86', ebsGbps?: number, storage = 'EBS only') => ({ family: 'general' as const, arch, networkGbps: gbps, ...(ebsGbps ? { storage, ebsGbps } : {}) })
+const computeOpt = (gbps: number, ebsGbps?: number) => ({ family: 'compute' as const, arch: 'x86' as const, networkGbps: gbps, ...(ebsGbps ? { storage: 'EBS only', ebsGbps } : {}) })
 const gpuFam = (gbps: number) => ({ family: 'gpu' as const, arch: 'x86' as const, networkGbps: gbps })
 
 const card = (
@@ -478,6 +478,31 @@ const azureGeneral = [
 ]
 const azureV2 = [...azureV1.map((i) => ({ ...i, hourlyRate: Math.round(i.hourlyRate * 1.06) })), ...azureGeneral]
 
+const AWS_TYPES = [
+  inst('aws-c6i-2xl', 'c6i.2xlarge', 8, 16, 'none', 0, 32, computeOpt(12.5, 10)),
+  inst('aws-g4dn-2xl', 'g4dn.2xlarge', 8, 32, 'T4', 1, 70, { ...gpuFam(25), storage: '1 × 225 GB NVMe SSD', ebsGbps: 3.5 }),
+  inst('aws-g6-2xl', 'g6.2xlarge', 8, 32, 'L4', 1, 96, { ...gpuFam(10), storage: '1 × 450 GB NVMe SSD', ebsGbps: 5 }),
+  inst('aws-g5-4xl', 'g5.4xlarge', 16, 64, 'A10', 1, 152, { ...gpuFam(25), storage: '1 × 600 GB NVMe SSD', ebsGbps: 8 }),
+  inst('aws-p4d-1g', 'p4d A100 80 GB (1 GPU)', 12, 144, 'A100', 1, 360, { ...gpuFam(50), storage: '1 × 1,000 GB NVMe SSD', ebsGbps: 19 }),
+  inst('aws-t3-medium', 't3.medium', 2, 4, 'none', 0, 4, burst(5, 'x86', 2.08)),
+  inst('aws-t3-large', 't3.large', 2, 8, 'none', 0, 8, burst(5, 'x86', 2.78)),
+  inst('aws-t3-xl', 't3.xlarge', 4, 16, 'none', 0, 15, burst(5, 'x86', 2.78)),
+  inst('aws-t3-2xl', 't3.2xlarge', 8, 32, 'none', 0, 30, burst(5, 'x86', 2.78)),
+  inst('aws-t4g-large', 't4g.large', 2, 8, 'none', 0, 6, burst(5, 'arm', 2.78)),
+  inst('aws-t4g-xl', 't4g.xlarge', 4, 16, 'none', 0, 11, burst(5, 'arm', 2.78)),
+  inst('aws-t4g-2xl', 't4g.2xlarge', 8, 32, 'none', 0, 22, burst(5, 'arm', 2.78)),
+  inst('aws-m5-large', 'm5.large', 2, 8, 'none', 0, 8.5, general(10, 'x86', 4.75)),
+  inst('aws-m5-xl', 'm5.xlarge', 4, 16, 'none', 0, 17, general(10, 'x86', 4.75)),
+  inst('aws-m5-2xl', 'm5.2xlarge', 8, 32, 'none', 0, 34, general(10, 'x86', 4.75)),
+  inst('aws-m5d-xl', 'm5d.xlarge', 4, 16, 'none', 0, 20, general(10, 'x86', 4.75, '1 × 150 GB NVMe SSD + EBS')),
+  inst('aws-m6i-large', 'm6i.large', 2, 8, 'none', 0, 8.5, general(12.5, 'x86', 10)),
+  inst('aws-m6i-xl', 'm6i.xlarge', 4, 16, 'none', 0, 17, general(12.5, 'x86', 10)),
+  inst('aws-m6i-2xl', 'm6i.2xlarge', 8, 32, 'none', 0, 34, general(12.5, 'x86', 10)),
+  inst('aws-c6i-xl', 'c6i.xlarge', 4, 8, 'none', 0, 14, computeOpt(12.5, 10)),
+  inst('aws-c6i-4xl', 'c6i.4xlarge', 16, 32, 'none', 0, 57, computeOpt(12.5, 10)),
+]
+const AWS_HYD_TYPES = AWS_TYPES.filter((i) => !i.name.startsWith('t4g') && !i.name.startsWith('m5d')).map((i) => i.id)
+
 export const seedInfraProviders: InfraProvider[] = [
   {
     id: 'ip-aws',
@@ -485,30 +510,18 @@ export const seedInfraProviders: InfraProvider[] = [
     code: 'AWS',
     type: 'public_cloud',
     status: 'active',
-    regions: [region('aws-mum', 'Mumbai', true, ['T4', 'L4', 'A10', 'A100']), region('aws-hyd', 'Hyderabad', true, ['T4', 'A10']), region('aws-sin', 'Singapore', false, ['T4', 'L4', 'A10', 'A100'])],
+    regions: [
+      region('aws-mum', 'Mumbai', true, ['T4', 'L4', 'A10', 'A100']),
+      // Newer region: no Graviton burstables or NVMe-backed m5d yet, slightly higher prices.
+      { ...region('aws-hyd', 'Hyderabad', true, ['T4', 'A10']), priceFactor: 1.04, instanceTypeIds: AWS_HYD_TYPES },
+      { ...region('aws-sin', 'Singapore', false, ['T4', 'L4', 'A10', 'A100']), priceFactor: 1.12 },
+    ],
     rateCards: [
       card(
         1,
         200,
         'Published price list, Apr 2026 (ap-south-1, on-demand)',
-        [
-          inst('aws-c6i-2xl', 'c6i.2xlarge', 8, 16, 'none', 0, 32, computeOpt(12.5)),
-          inst('aws-g4dn-2xl', 'g4dn.2xlarge', 8, 32, 'T4', 1, 70, gpuFam(25)),
-          inst('aws-g6-2xl', 'g6.2xlarge', 8, 32, 'L4', 1, 96, gpuFam(10)),
-          inst('aws-g5-4xl', 'g5.4xlarge', 16, 64, 'A10', 1, 152, gpuFam(25)),
-          inst('aws-p4d-1g', 'p4d A100 80 GB (1 GPU)', 12, 144, 'A100', 1, 360, gpuFam(50)),
-          inst('aws-t3-medium', 't3.medium', 2, 4, 'none', 0, 4, burst(5)),
-          inst('aws-t3-large', 't3.large', 2, 8, 'none', 0, 8, burst(5)),
-          inst('aws-t3-xl', 't3.xlarge', 4, 16, 'none', 0, 15, burst(5)),
-          inst('aws-t3-2xl', 't3.2xlarge', 8, 32, 'none', 0, 30, burst(5)),
-          inst('aws-t4g-large', 't4g.large', 2, 8, 'none', 0, 6, burst(5, 'arm')),
-          inst('aws-t4g-xl', 't4g.xlarge', 4, 16, 'none', 0, 11, burst(5, 'arm')),
-          inst('aws-t4g-2xl', 't4g.2xlarge', 8, 32, 'none', 0, 22, burst(5, 'arm')),
-          inst('aws-m6i-xl', 'm6i.xlarge', 4, 16, 'none', 0, 17, general(12.5)),
-          inst('aws-m6i-2xl', 'm6i.2xlarge', 8, 32, 'none', 0, 34, general(12.5)),
-          inst('aws-c6i-xl', 'c6i.xlarge', 4, 8, 'none', 0, 14, computeOpt(12.5)),
-          inst('aws-c6i-4xl', 'c6i.4xlarge', 16, 32, 'none', 0, 57, computeOpt(12.5)),
-        ],
+        AWS_TYPES,
         { storage: 7, egress: 7.5, fee: 10, ngo: 10 },
       ),
     ],

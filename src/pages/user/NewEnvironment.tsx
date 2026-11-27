@@ -6,6 +6,7 @@ import type { CatalogCategory, CatalogItem, EnvSpec, InfraProvider, Language, Pr
 import { useAppStore, useCurrentTenant, useCurrentUser } from '@/store/useAppStore'
 import { useTenantCatalog } from '@/store/selectors'
 import { activeHoursPerMonth, costBreakdown, providerBudget, rateCardAt } from '@/lib/cost'
+import { InstanceTypeSelect, SelectedConfiguration } from '@/components/shared/InstanceTypeSelect'
 import { approvalFor, placeForLoadTest, providersOfferedTo, ensurePlacement, equivalentSpec, indiaResidency, instancesFor, isSensitive, PROVIDER_TYPE_LABELS, providerGpuTypes, providersFor, recommendProvider, residencyProblem, applyPlacement } from '@/lib/providers'
 import { useCostContext } from '@/store/selectors'
 import { allocationOf, checkQuota, quotaMessage, subQuota, tenantAllocated } from '@/lib/quota'
@@ -31,7 +32,7 @@ import { SelectableCard } from '@/components/shared/SelectableCard'
 import { SpecSummary, type SpecSection } from '@/components/shared/SpecSummary'
 import { InfraDetailsCard } from '@/components/loadtest/InfraDetailsCard'
 import { LoadTestSetupStep, type SetupErrors } from '@/components/loadtest/LoadTestSetupStep'
-import { archOf, DEFAULT_LOAD_SETUP, FAMILY_LABELS, FAMILY_ORDER, familyOf, isLoadTestProvider, setupProblems } from '@/lib/cloud'
+import { DEFAULT_LOAD_SETUP, FAMILY_ORDER, familyOf, isLoadTestProvider, setupProblems } from '@/lib/cloud'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
@@ -616,7 +617,6 @@ function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPla
   // Load testing: CPU instances grouped by family; GPUs only for bots with self-hosted models.
   const instances = forLoad ? [...all].sort((a, b) => FAMILY_ORDER.indexOf(familyOf(a)) - FAMILY_ORDER.indexOf(familyOf(b)) || a.hourlyRate - b.hourlyRate) : all
   const card = rateCardAt(provider)
-  void tenant
   const choose = (instanceId: string, count = spec.instanceCount) => {
     const it = instances.find((x) => x.id === instanceId)
     if (!provider || !region || !it) return
@@ -637,45 +637,80 @@ function StepCompute({ spec, set, providers, tenant, goTo, placementNote, setPla
       </div>
       <ProviderStepNotice note={placementNote} onDismiss={() => setPlacementNote(null)} />
 
-      <div>
-        <p className="mb-3 text-sm font-semibold text-text-primary">Instance type</p>
-        <RadioGroup value={spec.instanceTypeId} onValueChange={(v) => choose(v)} className="sm:grid-cols-2" aria-label="Instance type">
-          {instances.map((i) => (
-            <RadioCard
-              key={i.id}
-              value={i.id}
-              title={i.name}
-              description={`${i.vcpu} vCPU · ${i.ramGb} GB RAM${i.gpuType === 'none' ? ' · no GPU' : ` · ${i.gpuCount}× NVIDIA ${i.gpuType}`}${forLoad ? ` · ${FAMILY_LABELS[familyOf(i)]} · ${archOf(i) === 'arm' ? 'Arm' : 'x86'}${i.networkGbps ? ` · up to ${i.networkGbps} Gbps` : ''}` : ''}`}
-              extra={<span className="tabular mt-2 text-caption font-semibold text-text-primary">{formatInt(i.hourlyRate)} credits per active hour (₹{formatInt(i.hourlyRate)})</span>}
+      {forLoad ? (
+        <div className="flex flex-col gap-4">
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <InstanceTypeSelect
+              value={spec.instanceTypeId}
+              instances={instances}
+              onChange={(v) => choose(v)}
+              helper={card ? `Instances available in ${region?.name ?? 'this region'}. Rates from rate card v${card.version}${region?.priceFactor && region.priceFactor !== 1 ? `, adjusted for ${region.name}` : ''}.` : undefined}
             />
-          ))}
-        </RadioGroup>
-        {card && (
-          <p className="mt-2 text-caption text-text-muted">
-            Only instances from {provider?.name} are shown. Rates from rate card v{card.version}, effective from {formatDate(card.effectiveFrom)}.
-          </p>
-        )}
-      </div>
+            <Field
+              label={unit === 'node' ? 'Number of nodes' : 'Number of instances'}
+              htmlFor="instance-count"
+              helper={unit === 'node' ? 'Kubernetes worker nodes the cluster starts with. Set node autoscaling on the next step.' : 'Instances behind the load balancer, each running your Docker containers.'}
+            >
+              <Select value={String(spec.instanceCount)} onValueChange={(v) => choose(spec.instanceTypeId, Number(v))}>
+                <SelectTrigger id="instance-count">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                    <SelectItem key={n} value={String(n)}>
+                      {n} {unit}
+                      {n > 1 ? 's' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+          <SelectedConfiguration spec={spec} tenantId={tenant.id} provider={provider} region={region} instance={instances.find((i) => i.id === spec.instanceTypeId)} unit={unit} />
+        </div>
+      ) : (
+        <>
+          <div>
+            <p className="mb-3 text-sm font-semibold text-text-primary">Instance type</p>
+            <RadioGroup value={spec.instanceTypeId} onValueChange={(v) => choose(v)} className="sm:grid-cols-2" aria-label="Instance type">
+              {instances.map((i) => (
+                <RadioCard
+                  key={i.id}
+                  value={i.id}
+                  title={i.name}
+                  description={`${i.vcpu} vCPU · ${i.ramGb} GB RAM${i.gpuType === 'none' ? ' · no GPU' : ` · ${i.gpuCount}× NVIDIA ${i.gpuType}`}`}
+                  extra={<span className="tabular mt-2 text-caption font-semibold text-text-primary">{formatInt(i.hourlyRate)} credits per active hour (₹{formatInt(i.hourlyRate)})</span>}
+                />
+              ))}
+            </RadioGroup>
+            {card && (
+              <p className="mt-2 text-caption text-text-muted">
+                Only instances from {provider?.name} are shown. Rates from rate card v{card.version}, effective from {formatDate(card.effectiveFrom)}.
+              </p>
+            )}
+          </div>
 
-      <Field
-        label={forLoad ? (unit === 'node' ? 'Number of nodes' : 'Number of instances') : 'Number of instances'}
-        htmlFor="instance-count"
-        helper={forLoad ? (unit === 'node' ? 'Kubernetes worker nodes the cluster starts with. Set node autoscaling on the next step.' : 'Instances behind the load balancer, each running your Docker containers.') : 'Each instance comes with the vCPU, RAM and GPUs listed above.'}
-      >
-        <Select value={String(spec.instanceCount)} onValueChange={(v) => choose(spec.instanceTypeId, Number(v))}>
-          <SelectTrigger id="instance-count" className="sm:max-w-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(forLoad ? [1, 2, 3, 4, 5, 6, 8, 10] : [1, 2, 3, 4]).map((n) => (
-              <SelectItem key={n} value={String(n)}>
-                {n} {unit}
-                {n > 1 ? 's' : ''}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
+          <Field
+            label="Number of instances"
+            htmlFor="instance-count"
+            helper="Each instance comes with the vCPU, RAM and GPUs listed above."
+          >
+            <Select value={String(spec.instanceCount)} onValueChange={(v) => choose(spec.instanceTypeId, Number(v))}>
+              <SelectTrigger id="instance-count" className="sm:max-w-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[1, 2, 3, 4].map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n} {unit}
+                    {n > 1 ? 's' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        </>
+      )}
 
       <div className="flex flex-col gap-2">
         <div className="flex items-baseline justify-between">

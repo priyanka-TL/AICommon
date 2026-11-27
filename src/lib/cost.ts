@@ -97,6 +97,13 @@ export function applyRates(base: Pick<CostLines, 'compute' | 'storage' | 'networ
   return { compute, storage, network, models, subtotal, platformFee, ngoDiscount, gst, total: subtotal + platformFee - ngoDiscount + gst }
 }
 
+/** Hourly rate in a region: the card's rate times the region's price factor, to the nearest ₹0.5. */
+export const regionalRate = (it: Pick<InstanceType, 'hourlyRate'>, region: Pick<Region, 'priceFactor'> | undefined) =>
+  !region?.priceFactor || region.priceFactor === 1 ? it.hourlyRate : Math.round(it.hourlyRate * region.priceFactor * 2) / 2
+
+/** The instance with its hourly rate for the region. */
+export const regionalInstance = (it: InstanceType, region: Pick<Region, 'priceFactor'> | undefined): InstanceType => ({ ...it, hourlyRate: regionalRate(it, region) })
+
 /** Finds the instance on the card; if the card dropped it, uses the most recent card that still lists it. */
 function instanceOn(provider: InfraProvider | undefined, card: RateCard | undefined, id: string) {
   const own = card?.instanceTypes.find((i) => i.id === id)
@@ -112,7 +119,9 @@ function instanceOn(provider: InfraProvider | undefined, card: RateCard | undefi
 export function costBreakdown(spec: EnvSpec, ctx: CostContext): CostBreakdown {
   const provider = ctx.providers.find((p) => p.id === spec.providerId)
   const card = rateCardAt(provider, ctx.at)
-  const instance = instanceOn(provider, card, spec.instanceTypeId)
+  const region = provider?.regions.find((r) => r.id === spec.regionId)
+  const base = instanceOn(provider, card, spec.instanceTypeId)
+  const instance = base && regionalInstance(base, region)
   const hours = activeHoursPerMonth(spec.autoShutdownHours)
   const count = Math.max(1, spec.instanceCount)
   const lines = applyRates(
@@ -130,7 +139,7 @@ export function costBreakdown(spec: EnvSpec, ctx: CostContext): CostBreakdown {
     hours,
     gpuHours: (instance?.gpuCount ?? spec.instance.gpuCount) * count * hours,
     provider,
-    region: provider?.regions.find((r) => r.id === spec.regionId),
+    region,
     rateCard: card,
     instance,
   }

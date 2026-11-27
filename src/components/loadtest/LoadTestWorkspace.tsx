@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Clock, Gauge, Play, Rocket, Square } from 'lucide-react'
+import { ChevronDown, ChevronRight, Clock, Gauge, Play, Rocket, Square } from 'lucide-react'
 import type { Environment, LoadTestConfig, LoadTestRun } from '@/data/types'
 import { useAppStore, useCurrentUser } from '@/store/useAppStore'
 import { formatDateTime, relativeTime } from '@/lib/format'
@@ -14,6 +14,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { LoadRunBadge, StatusBadge, Tag } from '@/components/shared/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { K8sMonitoring, useK8sTopology } from '@/components/k8s/K8sMonitoring'
 import { HealthAssessment } from './HealthAssessment'
 import { InfraDetailsCard } from './InfraDetailsCard'
 import { downloadRunReport } from './report'
@@ -55,6 +56,7 @@ export function LiveRun({ run, canStop }: { run: LoadTestRun; canStop: boolean }
       <RunKpis run={run} />
       <RunCharts run={run} />
       <InfraActivity run={run} />
+      {run.infra.platform === 'kubernetes' && <LiveK8sLogs run={run} />}
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -69,6 +71,28 @@ export function LiveRun({ run, canStop }: { run: LoadTestRun; canStop: boolean }
       />
     </section>
   )
+}
+
+/** Pod status and streaming Kubernetes logs while a test runs, scoped to the project under test. */
+function LiveK8sLogs({ run }: { run: LoadTestRun }) {
+  const env = useAppStore((s) => s.environments.find((e) => e.id === run.envId))
+  const [open, setOpen] = useState(true)
+  if (!env) return null
+  return (
+    <section className="flex flex-col gap-4" aria-label="Live Kubernetes logs and pods">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-fit items-center gap-2 rounded-control text-left">
+        {open ? <ChevronDown className="size-4 text-text-secondary" aria-hidden /> : <ChevronRight className="size-4 text-text-secondary" aria-hidden />}
+        <span className="font-heading text-h3 text-text-primary">Kubernetes pods and logs</span>
+      </button>
+      {open && <LiveK8sBody env={env} run={run} />}
+    </section>
+  )
+}
+
+function LiveK8sBody({ env, run }: { env: Environment; run: LoadTestRun }) {
+  const topo = useK8sTopology(env)
+  const ns = topo.workloads.find((w) => w.projectId === run.projectId)?.namespace
+  return <K8sMonitoring env={env} run={run} compact defaultNamespace={ns} />
 }
 
 /** Load testing on one environment: what it runs on, the app or bot under test, the run button, live results and history. */

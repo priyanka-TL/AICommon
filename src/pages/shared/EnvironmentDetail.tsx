@@ -19,6 +19,8 @@ import { allocationOf } from '@/lib/quota'
 import { editEnvPath, envPath, itemPath, loadTestPath, requestPath } from '@/lib/paths'
 import { isLoadTestEnv } from '@/lib/loadtest'
 import { LoadTestWorkspace } from '@/components/loadtest/LoadTestWorkspace'
+import { K8sMonitoring } from '@/components/k8s/K8sMonitoring'
+import { isK8sEnv } from '@/lib/k8s'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { KpiCard } from '@/components/shared/KpiCard'
@@ -267,7 +269,9 @@ export default function EnvironmentDetail() {
   const monitoringBlocked = NO_MONITORING[env.status]
   const tabParam = params.get('tab')
   const loadTab = isLoadTestEnv(env) && !['provisioning', 'provisioning_failed'].includes(env.status)
-  const tab = tabParam === 'monitoring' && !monitoringBlocked ? 'monitoring' : tabParam === 'load' && loadTab ? 'load' : tabParam === 'tests' || tabParam === 'projects' || tabParam === 'capabilities' ? tabParam : 'overview'
+  const logsTab = isK8sEnv(env, deployments) && !['provisioning', 'provisioning_failed', 'terminated'].includes(env.status)
+  const liveRun = loadTestRunsOf.find((r) => r.status === 'running') ?? null
+  const tab = tabParam === 'monitoring' && !monitoringBlocked ? 'monitoring' : tabParam === 'load' && loadTab ? 'load' : tabParam === 'logs' && logsTab ? 'logs' : tabParam === 'tests' || tabParam === 'projects' || tabParam === 'capabilities' ? tabParam : 'overview'
   const loadTestRunIds = new Set(loadTestRunsOf.map((r) => r.id))
   const openDeployment = params.get('deployment')
   const setOpenDeployment = (depId: string | null) => {
@@ -431,6 +435,7 @@ export default function EnvironmentDetail() {
           ) : (
             <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
           )}
+          {logsTab && <TabsTrigger value="logs">Logs &amp; pods</TabsTrigger>}
           {loadTab && <TabsTrigger value="load">Load testing ({loadTestRunsOf.length})</TabsTrigger>}
           <TabsTrigger value="tests">Tests ({testRuns.length})</TabsTrigger>
         </TabsList>
@@ -537,7 +542,20 @@ export default function EnvironmentDetail() {
                 )}
               </ChartCard>
 
-              {env.status !== 'terminated' && <LogsPanel key={env.id + env.status} env={env} />}
+              {env.status !== 'terminated' &&
+                (logsTab ? (
+                  <section className="card flex flex-wrap items-center justify-between gap-3 p-6">
+                    <div>
+                      <h2 className="font-heading text-h3 text-text-primary">Logs</h2>
+                      <p className="mt-1 text-sm text-text-secondary">This environment runs on Kubernetes. See container, pod, deployment and service logs, with pod status and restarts.</p>
+                    </div>
+                    <Button asChild variant="secondary" size="compact">
+                      <Link to={`?tab=logs`}>Open logs and pods</Link>
+                    </Button>
+                  </section>
+                ) : (
+                  <LogsPanel key={env.id + env.status} env={env} />
+                ))}
             </div>
 
             <div className="flex flex-col gap-6">
@@ -623,6 +641,8 @@ export default function EnvironmentDetail() {
         <TabsContent value="capabilities">{tab === 'capabilities' && <EnvCapabilitiesTab env={env} />}</TabsContent>
 
         <TabsContent value="monitoring">{!monitoringBlocked && tab === 'monitoring' && <MonitoringPanel env={env} catalog={catalog} />}</TabsContent>
+
+        {logsTab && <TabsContent value="logs">{tab === 'logs' && <K8sMonitoring env={env} run={liveRun} />}</TabsContent>}
 
         {loadTab && <TabsContent value="load">{tab === 'load' && <LoadTestWorkspace env={env} />}</TabsContent>}
 

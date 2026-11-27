@@ -537,6 +537,10 @@ export interface Region {
   name: string
   indiaResident: boolean
   gpuTypes: GpuType[]
+  /** Regional price relative to the rate card (1 = the card's own price). */
+  priceFactor?: number
+  /** Instance types offered in this region; all of the card's types when unset. */
+  instanceTypeIds?: string[]
 }
 
 export type InstanceFamily = 'burstable' | 'general' | 'compute' | 'memory' | 'gpu'
@@ -555,6 +559,10 @@ export interface InstanceType {
   arch?: 'x86' | 'arm'
   /** Network bandwidth, up to this many Gbps. */
   networkGbps?: number
+  /** Storage option, e.g. "EBS only" or "1 × 150 GB NVMe SSD". */
+  storage?: string
+  /** Dedicated bandwidth to network-attached storage, up to this many Gbps. */
+  ebsGbps?: number
 }
 
 export interface RateCard {
